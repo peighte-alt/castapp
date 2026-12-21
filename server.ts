@@ -314,6 +314,26 @@ wss.on('connection', (ws: WebSocket) => {
 
 async function startServer() {
   if (!IS_PROD) {
+    // Self-destruct any previously installed VitePWA dev service worker in user browsers
+    app.get('/dev-sw.js', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`
+        self.addEventListener('install', () => self.skipWaiting());
+        self.addEventListener('activate', (event) => {
+          event.waitUntil(
+            caches.keys()
+              .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+              .then(() => self.registration.unregister())
+              .then(() => self.clients.matchAll({ type: 'window' }))
+              .then((clients) => {
+                clients.forEach((client) => client.navigate(client.url));
+              })
+          );
+        });
+      `);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {

@@ -4,7 +4,25 @@ import App from './App.tsx';
 import './index.css';
 
 if ('serviceWorker' in navigator) {
-  registerSW({ immediate: true });
+  if (import.meta.env.PROD) {
+    registerSW({ immediate: true });
+  } else {
+    // Clean up any stale dev service worker so Vite's React Refresh preamble is never bypassed
+    navigator.serviceWorker.getRegistrations().then((registrations) => {
+      for (const reg of registrations) {
+        reg.unregister().catch(() => {});
+      }
+    });
+    if ('caches' in window) {
+      caches.keys().then((keys) => {
+        for (const key of keys) {
+          if (key.includes('workbox')) {
+            caches.delete(key).catch(() => {});
+          }
+        }
+      });
+    }
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
