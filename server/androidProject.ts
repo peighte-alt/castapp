@@ -466,8 +466,17 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Configure Android SDK
+        run: |
+          SDK_DIR="\${ANDROID_SDK_ROOT:-\${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "sdk.dir=\$SDK_DIR" > local.properties
+          if [ -x "\$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "\$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+            "\$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          fi
+
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -704,11 +713,13 @@ dependencies {
 `
   );
 
-  // Also include generated PNG launcher icons if available
+  // Also include generated PNG launcher icons for API 21-25 fallback
   const icon192Path = path.join(rootDir, 'public', 'pwa-192x192.png');
   const icon512Path = path.join(rootDir, 'public', 'pwa-512x512.png');
   if (fs.existsSync(icon192Path)) {
-    zip.file('app/src/main/res/mipmap-xxxhdpi/ic_launcher_legacy.png', fs.readFileSync(icon192Path));
+    const iconBuf = fs.readFileSync(icon192Path);
+    zip.file('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', iconBuf);
+    zip.file('app/src/main/res/mipmap-xhdpi/ic_launcher.png', iconBuf);
   }
   if (fs.existsSync(icon512Path)) {
     zip.file('play-store-icon-512.png', fs.readFileSync(icon512Path));
