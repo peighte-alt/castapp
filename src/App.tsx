@@ -96,7 +96,7 @@ export default function App() {
             onClick={() => setTab('receiver')}
             className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            AirCast TV
+            AirCast
           </button>
 
           {/* Zone 2: Concise single-line navigation links */}

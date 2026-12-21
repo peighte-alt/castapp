@@ -357,26 +357,49 @@ export function SenderView({
               </div>
             ) : (
               <div className="space-y-2">
-                {rooms.map((room) => (
-                  <button
-                    key={room.pin}
-                    type="button"
-                    onClick={() => setTargetPin(room.pin)}
-                    className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                      targetPin === room.pin
-                        ? 'bg-cyan-500/10 border-cyan-500/50 text-white'
-                        : 'bg-[#090C12] border-slate-800 text-slate-300 hover:border-slate-600'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Tv className="w-4 h-4 text-cyan-400 shrink-0" />
-                      <span className="truncate text-sm font-medium">{room.name}</span>
-                    </span>
-                    <span className="font-mono tabular-nums text-xs text-cyan-300 shrink-0 ml-2">
-                      {room.pin}
-                    </span>
-                  </button>
-                ))}
+                {rooms.map((room) => {
+                  const RoomIcon =
+                    room.deviceType === 'phone'
+                      ? Smartphone
+                      : room.deviceType === 'tablet'
+                      ? Tablet
+                      : room.deviceType === 'computer'
+                      ? Laptop
+                      : Tv;
+                  const kindTag =
+                    room.deviceType === 'phone'
+                      ? lang === 'km'
+                        ? 'ទូរសព្ទ'
+                        : 'Phone'
+                      : room.deviceType === 'tablet'
+                      ? 'Tablet'
+                      : room.deviceType === 'computer'
+                      ? lang === 'km'
+                        ? 'កុំព្យូទ័រ'
+                        : 'Computer'
+                      : 'Android TV';
+                  return (
+                    <button
+                      key={room.pin}
+                      type="button"
+                      onClick={() => setTargetPin(room.pin)}
+                      className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        targetPin === room.pin
+                          ? 'bg-cyan-500/10 border-cyan-500/50 text-white'
+                          : 'bg-[#090C12] border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <RoomIcon className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <span className="truncate text-sm font-medium">{room.name}</span>
+                        <span className="text-xs text-slate-500 shrink-0">· {kindTag}</span>
+                      </span>
+                      <span className="font-mono tabular-nums text-xs text-cyan-300 shrink-0 ml-2">
+                        {room.pin}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

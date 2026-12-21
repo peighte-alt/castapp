@@ -5,15 +5,19 @@ import {
   Cable,
   Check,
   Copy,
+  Laptop,
   Maximize,
   MonitorPlay,
+  Pencil,
   Play,
   Power,
   RefreshCw,
   RotateCw,
   Scaling,
+  Smartphone,
   Square,
   Sun,
+  Tablet,
   Tv,
   Volume2,
   VolumeX,
@@ -21,6 +25,12 @@ import {
 } from 'lucide-react';
 import { copy } from '../i18n/copy';
 import { copyToClipboard, generatePin } from '../utils/clipboard';
+import {
+  detectDeviceKind,
+  getDeviceKindLabel,
+  loadSavedReceiverName,
+  saveReceiverName,
+} from '../utils/device';
 import type { Lang, NetworkInfo, StreamStats } from '../types/aircast';
 import type { SignalMessage } from '../hooks/useSignalingSocket';
 
@@ -77,10 +87,21 @@ export function ReceiverView({
   const prevBytesRef = useRef<{ bytes: number; ts: number } | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
-  const deviceName =
-    typeof window !== 'undefined' && window.AndroidTVBridge?.getDeviceName
-      ? window.AndroidTVBridge.getDeviceName()
-      : 'Android TV Receiver';
+  const [deviceKind] = useState(() => detectDeviceKind());
+  const [deviceName, setDeviceName] = useState<string>(() =>
+    loadSavedReceiverName(detectDeviceKind())
+  );
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState('');
+
+  const DeviceIcon =
+    deviceKind === 'tv'
+      ? Tv
+      : deviceKind === 'tablet'
+      ? Tablet
+      : deviceKind === 'phone'
+      ? Smartphone
+      : Laptop;
 
   const bridgeIp =
     typeof window !== 'undefined' && window.AndroidTVBridge?.getLocalIpAddress
@@ -100,9 +121,21 @@ export function ReceiverView({
       type: 'room:register',
       pin,
       name: deviceName,
-      deviceType: 'tv',
+      deviceType: deviceKind,
     });
-  }, [wsConnected, pin, deviceName, sendSignal]);
+  }, [wsConnected, pin, deviceName, deviceKind, sendSignal]);
+
+  const commitDeviceName = () => {
+    const cleaned = saveReceiverName(draftName);
+    if (cleaned) {
+      setDeviceName(cleaned);
+      onToast(
+        lang === 'km' ? `បានប្តូរឈ្មោះទៅ "${cleaned}"` : `Renamed receiver to "${cleaned}"`,
+        'success'
+      );
+    }
+    setEditingName(false);
+  };
 
   // Generate offline QR code data URL using local qrcode library (no CDN)
   useEffect(() => {
@@ -512,19 +545,31 @@ export function ReceiverView({
             ref={stageRef}
             className="relative w-full aspect-video rounded-2xl overflow-hidden bg-[#06080D] border border-slate-800/90 flex items-center justify-center"
           >
-            {/* Idle TV Stage */}
+            {/* Idle Universal Receiver Stage */}
             {mode === 'idle' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6 py-10 bg-gradient-to-b from-[#0C1220] to-[#06080D]">
-                <div className="w-16 h-16 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center mb-5">
-                  <Tv className="w-8 h-8 text-cyan-400" />
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-5 py-8 bg-gradient-to-b from-[#0C1220] to-[#06080D]">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center mb-4">
+                  <DeviceIcon className="w-7 h-7 sm:w-8 sm:h-8 text-cyan-400" />
                 </div>
-                <h1 className="text-xl sm:text-2xl font-semibold text-white tracking-tight text-balance max-w-lg">
+                <div className="text-xs font-medium text-cyan-300 mb-1.5">
+                  {getDeviceKindLabel(deviceKind, lang)} · {deviceName}
+                </div>
+                <h1 className="text-lg sm:text-2xl font-semibold text-white tracking-tight text-balance max-w-lg">
                   {t.receiverTitle}
                 </h1>
-                <p className="text-sm text-slate-400 mt-2 max-w-md leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-400 mt-2 max-w-md leading-relaxed">
                   {t.receiverSubtitle}
                 </p>
-                <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                  <span>{lang === 'km' ? 'ទូរសព្ទ' : 'Phone'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Tablet</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Android TV</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{lang === 'km' ? 'កុំព្យូទ័រ' : 'Computer'}</span>
+                </div>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
                     onClick={startDemo}
@@ -828,10 +873,54 @@ export function ReceiverView({
                   <span>{t.copyUrl}</span>
                 </button>
               </div>
-              <div className="text-xs text-slate-500 flex items-center gap-2">
-                <span>{deviceName}</span>
-                <span aria-hidden="true">·</span>
-                <span>{wsConnected ? 'LAN Signaling Ready' : 'Direct SDP Mode'}</span>
+              <div className="pt-2">
+                {editingName ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitDeviceName();
+                        if (e.key === 'Escape') setEditingName(false);
+                      }}
+                      maxLength={40}
+                      autoFocus
+                      placeholder={lang === 'km' ? 'ឈ្មោះឧបករណ៍...' : 'Receiver name...'}
+                      className="flex-1 rounded-lg bg-[#090C12] border border-cyan-500/60 px-3 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={commitDeviceName}
+                      className="px-2.5 py-1.5 rounded-lg bg-cyan-500 text-[#090C12] text-xs font-semibold cursor-pointer"
+                    >
+                      {lang === 'km' ? 'រក្សាទុក' : 'Save'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-400 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <DeviceIcon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span className="truncate text-slate-200 font-medium">{deviceName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="shrink-0">
+                        {wsConnected ? 'Wi-Fi Ready' : 'Offline P2P'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftName(deviceName);
+                        setEditingName(true);
+                      }}
+                      title={lang === 'km' ? 'ប្តូរឈ្មោះឧបករណ៍' : 'Rename device'}
+                      className="inline-flex items-center gap-1 text-slate-400 hover:text-cyan-300 cursor-pointer shrink-0"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>{lang === 'km' ? 'ប្តូរឈ្មោះ' : 'Rename'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -839,31 +928,31 @@ export function ReceiverView({
           {/* Concise connection steps */}
           <div className="rounded-2xl bg-[#111722] border border-slate-800/90 p-5 space-y-3">
             <h2 className="text-sm font-semibold text-white">
-              {lang === 'km' ? 'របៀបភ្ជាប់ក្រៅបណ្តាញ' : 'How to connect offline'}
+              {lang === 'km' ? 'របៀបភ្ជាប់ងាយៗ 3 ជំហាន' : '3 easy steps to mirror'}
             </h2>
             <ol className="space-y-2.5 text-xs text-slate-300 leading-relaxed">
               <li className="flex gap-2.5">
                 <span className="font-mono text-cyan-400 font-semibold shrink-0">01.</span>
                 <span>
                   {lang === 'km'
-                    ? 'ភ្ជាប់ Android TV និងទូរសព្ទ/កុំព្យូទ័រ ទៅ Wi-Fi ឬ TV Hotspot តែមួយ។'
-                    : 'Connect your Android TV and sender device to the same Wi-Fi router or TV hotspot.'}
+                    ? 'ភ្ជាប់ទូរសព្ទ ថេប្លេត Android TV និងកុំព្យូទ័រ ទៅ Wi-Fi ឬ Hotspot តែមួយ។'
+                    : 'Connect your phone, tablet, Android TV, and computer to the same Wi-Fi or hotspot.'}
                 </span>
               </li>
               <li className="flex gap-2.5">
                 <span className="font-mono text-cyan-400 font-semibold shrink-0">02.</span>
                 <span>
                   {lang === 'km'
-                    ? 'ស្កេន QR ខាងលើ ឬបើកផ្ទាំង "ផ្ញើចេញ" រួចជ្រើសរើស TV ឬបញ្ចូល PIN 6 ខ្ទង់។'
-                    : 'Scan the QR code above, or open the Cast Sender tab and pick this TV or enter the 6-digit PIN.'}
+                    ? 'បើកកម្មវិធីនេះលើឧបករណ៍ណាដែលចង់ទទួល — វានឹងក្លាយជាឧបករណ៍ចាំទទួលភ្លាមៗ។'
+                    : 'Open this app on the target device — it becomes a ready receiver automatically.'}
                 </span>
               </li>
               <li className="flex gap-2.5">
                 <span className="font-mono text-cyan-400 font-semibold shrink-0">03.</span>
                 <span>
                   {lang === 'km'
-                    ? 'រូបភាព និងសំឡេងបញ្ជូនផ្ទាល់ P2P លើ Wi-Fi ក្នុងផ្ទះ ដោយមិនប្រើអ៊ីនធឺណិត។'
-                    : 'Video and audio stream peer-to-peer over your local Wi-Fi with zero internet usage.'}
+                    ? 'ស្កេន QR ឬបើកផ្ទាំង "ផ្ញើចេញ" ពីឧបករណ៍មួយទៀត ដើម្បីចាប់ផ្តើមបញ្ចាំងភ្លាម។'
+                    : 'Scan the QR code or open Cast on the sending device to start mirroring.'}
                 </span>
               </li>
             </ol>
