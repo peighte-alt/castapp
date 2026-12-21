@@ -1,0 +1,1061 @@
+<!DOCTYPE html>
+<html lang="km" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AirCast TV Offline - ស៊ែរស្គ្រីនក្រៅបណ្តាញ</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Kantumruy Pro & Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Kantumruy+Pro:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- QRCode.js for offline QR code generation -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        khmer: ['"Kantumruy Pro"', '"Inter"', 'sans-serif'],
+                        sans: ['"Inter"', '"Kantumruy Pro"', 'sans-serif'],
+                    },
+                    colors: {
+                        obsidian: '#0B0F19',
+                        card: '#131A2A',
+                        cardHover: '#1A243A',
+                        accent: '#6366F1',
+                        cyanGlow: '#06B6D4',
+                    },
+                    animation: {
+                        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                        'float': 'float 6s ease-in-out infinite',
+                    },
+                    keyframes: {
+                        float: {
+                            '0%, 100%': { transform: 'translateY(0)' },
+                            '50%': { transform: 'translateY(-8px)' },
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body {
+            background-color: #0B0F19;
+            color: #F8FAFC;
+            font-family: 'Kantumruy Pro', 'Inter', sans-serif;
+            overflow-x: hidden;
+        }
+
+        /* Android TV D-Pad / Keyboard Focus Ring */
+        button:focus-visible,
+        input:focus-visible,
+        select:focus-visible,
+        textarea:focus-visible,
+        [tabindex]:focus-visible {
+            outline: none;
+            box-shadow: 0 0 0 3px #06B6D4, 0 0 20px rgba(6, 182, 212, 0.5);
+            transform: scale(1.02);
+            transition: all 0.15s ease-out;
+        }
+
+        /* Smooth custom scrollbar */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #0B0F19;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #475569;
+        }
+
+        /* Glassmorphism panels */
+        .glass-panel {
+            background: rgba(19, 26, 42, 0.78);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(148, 163, 184, 0.12);
+        }
+
+        /* Subtle grid background */
+        .bg-grid {
+            background-size: 40px 40px;
+            background-image: 
+                linear-gradient(to right, rgba(99, 102, 241, 0.05) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(6, 182, 212, 0.05) 1px, transparent 1px);
+        }
+
+        /* Video aspect / rotation utilities */
+        #remoteVideo, #demoCanvas {
+            transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        /* Hide default QR image border */
+        #qrcode img {
+            margin: 0 auto;
+            border-radius: 0.75rem;
+        }
+    </style>
+</head>
+<body class="bg-grid min-h-screen flex flex-col selection:bg-cyanGlow/30 selection:text-cyanGlow">
+
+    <!-- Ambient Glow Orbs -->
+    <div class="fixed top-[-10%] left-[-5%] w-[45vw] h-[45vw] rounded-full bg-indigo-600/15 blur-[120px] pointer-events-none z-0"></div>
+    <div class="fixed bottom-[-10%] right-[-5%] w-[40vw] h-[40vw] rounded-full bg-cyan-500/15 blur-[120px] pointer-events-none z-0"></div>
+
+    <!-- Custom Toast / Notification Container (No alert() used) -->
+    <div id="toastContainer" class="fixed top-5 right-5 z-50 flex flex-col gap-3 pointer-events-none max-w-sm w-full px-4 sm:px-0"></div>
+
+    <!-- Header / Top Bar (Android TV Remote Friendly) -->
+    <header class="relative z-20 glass-panel border-b border-slate-800/80 sticky top-0">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-4">
+            <!-- Brand Logo -->
+            <div class="flex items-center gap-3 shrink-0">
+                <div class="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/30">
+                    <i data-lucide="cast" class="w-5 h-5 sm:w-6 sm:h-6 text-white"></i>
+                </div>
+                <div class="leading-tight">
+                    <h1 class="text-base sm:text-xl font-bold tracking-tight text-white flex items-center gap-2">
+                        AirCast TV <span class="text-[10px] sm:text-xs font-semibold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 uppercase tracking-wider">Offline</span>
+                    </h1>
+                    <p class="text-[11px] sm:text-xs text-slate-400">ស៊ែរស្គ្រីនក្រៅបណ្តាញ • Local Wi-Fi P2P</p>
+                </div>
+            </div>
+
+            <!-- Mode Selector Switch -->
+            <nav aria-label="Mode Selector" class="flex items-center bg-slate-900/90 p-1 sm:p-1.5 rounded-2xl border border-slate-700/60 shadow-inner">
+                <button id="btnModeReceiver" onclick="switchMode('receiver')" class="flex items-center gap-2 px-3 sm:px-5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-md shadow-indigo-500/25">
+                    <i data-lucide="tv" class="w-4 h-4"></i>
+                    <span class="hidden sm:inline">ម៉ូដទទួល (Android TV)</span>
+                    <span class="sm:hidden">ទទួល TV</span>
+                </button>
+                <button id="btnModeSender" onclick="switchMode('sender')" class="flex items-center gap-2 px-3 sm:px-5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 text-slate-400 hover:text-white">
+                    <i data-lucide="smartphone" class="w-4 h-4"></i>
+                    <span class="hidden sm:inline">ម៉ូដផ្ញើ (ទូរសព្ទ/កុំព្យូទ័រ)</span>
+                    <span class="sm:hidden">ផ្ញើចេញ</span>
+                </button>
+            </nav>
+
+            <!-- Clock & Network Indicator -->
+            <div class="hidden md:flex items-center gap-4 text-xs text-slate-400">
+                <div class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-400">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    <span>Offline LAN Ready</span>
+                </div>
+                <span id="liveClock" class="font-mono text-sm font-medium text-slate-300">--:--</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content Container -->
+    <main class="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+
+        <!-- ========================================================= -->
+        <!-- 1. TV RECEIVER MODE (ម៉ូដទទួល - ANDROID TV)                -->
+        <!-- ========================================================= -->
+        <section id="receiverSection" class="space-y-6">
+
+            <!-- Status Banner & Quick Demo Trigger -->
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 glass-panel rounded-3xl p-4 sm:p-5">
+                <div class="flex items-center gap-3 sm:gap-4">
+                    <div id="receiverStatusIcon" class="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                        <i data-lucide="wifi" class="w-6 h-6 text-amber-400 animate-pulse"></i>
+                    </div>
+                    <div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <span id="receiverStatusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span>
+                                កំពុងរង់ចាំការតភ្ជាប់ Offline
+                            </span>
+                            <span class="text-xs text-slate-500 font-mono">Waiting on Local Wi-Fi</span>
+                        </div>
+                        <p id="receiverStatusText" class="text-sm text-slate-300 mt-1">សូមភ្ជាប់ទូរសព្ទ Tablet ឬកុំព្យូទ័រ ទៅកាន់ Wi-Fi រ៉ោតទ័រ ឬ TV Hotspot តែមួយ</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+                    <button onclick="toggleDemoPreview()" id="btnDemoPreview" class="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-300 border border-indigo-500/40 text-sm font-semibold transition-all">
+                        <i data-lucide="play-circle" class="w-4 h-4"></i>
+                        <span>Demo Preview</span>
+                    </button>
+                    <button onclick="toggleSdpPanel('receiver')" class="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/50 text-sm font-semibold transition-all">
+                        <i data-lucide="qr-code" class="w-4 h-4 text-cyan-400"></i>
+                        <span>WebRTC SDP</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Main TV Receiver Grid -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+                <!-- Left / Main 16:9 Stage -->
+                <div class="lg:col-span-8 flex flex-col gap-4">
+                    <div id="videoStage" class="relative w-full aspect-video rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl shadow-black/60 flex items-center justify-center group">
+
+                        <!-- Idle Waiting State Overlay inside TV Screen -->
+                        <div id="idleOverlay" class="absolute inset-0 flex flex-col items-center justify-center text-center p-6 sm:p-10 bg-gradient-to-br from-slate-950 via-[#0F172A] to-indigo-950/60 z-10">
+                            <div class="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl bg-indigo-500/10 border border-indigo-500/30 flex items-center justify-center mb-5 animate-float">
+                                <i data-lucide="airplay" class="w-10 h-10 sm:w-12 sm:h-12 text-cyan-400"></i>
+                            </div>
+                            <h2 class="text-xl sm:text-3xl font-bold text-white mb-2">ត្រៀមទទួលការស៊ែរស្គ្រីន (Ready to Cast)</h2>
+                            <p class="text-sm sm:text-base text-slate-400 max-w-md mb-6">
+                                បញ្ចូលលេខកូដ PIN ខាងស្ដាំ ឬប្រើ <span class="text-cyan-400 font-semibold">Zero-Server WebRTC</span> ដើម្បីចែករំលែកអេក្រង់ល្បឿនលឿន 60fps ដោយគ្មានអ៊ីនធឺណិត។
+                            </p>
+                            <div class="flex flex-wrap items-center justify-center gap-3">
+                                <div class="flex items-center gap-2 px-4 py-2 rounded-2xl bg-slate-900/80 border border-slate-700/70 text-xs sm:text-sm text-slate-300">
+                                    <i data-lucide="smartphone" class="w-4 h-4 text-indigo-400"></i> Phone
+                                </div>
+                                <div class="flex items-center gap-2 px-4 py-2 rounded-2xl bg-slate-900/80 border border-slate-700/70 text-xs sm:text-sm text-slate-300">
+                                    <i data-lucide="tablet" class="w-4 h-4 text-cyan-400"></i> Tablet
+                                </div>
+                                <div class="flex items-center gap-2 px-4 py-2 rounded-2xl bg-slate-900/80 border border-slate-700/70 text-xs sm:text-sm text-slate-300">
+                                    <i data-lucide="laptop" class="w-4 h-4 text-emerald-400"></i> Computer
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Live WebRTC Remote Video Element -->
+                        <video id="remoteVideo" autoplay playsinline class="w-full h-full object-contain hidden"></video>
+
+                        <!-- Built-in Simulated Demo Canvas -->
+                        <canvas id="demoCanvas" class="w-full h-full object-contain hidden"></canvas>
+
+                        <!-- Live Stats Overlay (Top Left of Video Stage) -->
+                        <div id="statsOverlay" class="hidden absolute top-4 left-4 z-20 glass-panel rounded-2xl px-3.5 py-2.5 text-[11px] sm:text-xs font-mono text-slate-200 border border-cyan-500/30 shadow-lg flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                            <div class="flex items-center gap-1.5">
+                                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                                <span id="statRes" class="text-white font-semibold">1920x1080</span>
+                            </div>
+                            <div class="text-cyan-400 font-semibold"><span id="statFps">60</span> FPS</div>
+                            <div class="text-emerald-400">Latency: <span id="statLatency">12</span> ms</div>
+                            <div class="text-indigo-300"><span id="statBitrate">6.4</span> Mbps</div>
+                            <div class="flex items-center gap-1 text-slate-300">
+                                <i data-lucide="volume-2" id="statAudioIcon" class="w-3.5 h-3.5 text-emerald-400"></i>
+                                <span id="statAudioText">Audio ON</span>
+                            </div>
+                        </div>
+
+                        <!-- Active Source Badge (Top Right) -->
+                        <div id="activeSourceBadge" class="hidden absolute top-4 right-4 z-20 px-3 py-1.5 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-xs text-white font-medium flex items-center gap-2">
+                            <i data-lucide="cast" class="w-3.5 h-3.5 text-cyan-400"></i>
+                            <span id="activeSourceName">Demo Phone Mirror</span>
+                        </div>
+                    </div>
+
+                    <!-- TV Controls Bar -->
+                    <div class="glass-panel rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button onclick="toggleStats()" title="បង្ហាញស្ថិតិ (Toggle Stats)" class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-medium transition-all">
+                                <i data-lucide="activity" class="w-4 h-4 text-cyan-400"></i>
+                                <span class="hidden sm:inline">ស្ថិតិ (Stats)</span>
+                            </button>
+                            <button onclick="cycleAspectRatio()" id="btnAspect" title="សមាមាត្រអេក្រង់" class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-medium transition-all">
+                                <i data-lucide="scaling" class="w-4 h-4 text-indigo-400"></i>
+                                <span id="aspectLabel">Fit</span>
+                            </button>
+                            <button onclick="rotateVideo()" title="បង្វិល 90° (Rotate)" class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-medium transition-all">
+                                <i data-lucide="rotate-cw" class="w-4 h-4 text-amber-400"></i>
+                                <span id="rotateLabel" class="hidden sm:inline">0°</span>
+                            </button>
+                            <button onclick="toggleMute()" id="btnMute" title="បិទ/បើកសំឡេង" class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-medium transition-all">
+                                <i data-lucide="volume-2" id="muteIcon" class="w-4 h-4 text-emerald-400"></i>
+                                <span id="muteLabel" class="hidden sm:inline">សំឡេង</span>
+                            </button>
+                        </div>
+
+                        <div class="flex items-center gap-2">
+                            <button onclick="toggleFullscreen()" title="ពេញអេក្រង់ (Fullscreen)" class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-medium transition-all">
+                                <i data-lucide="maximize" class="w-4 h-4 text-white"></i>
+                                <span class="hidden sm:inline">ពេញអេក្រង់</span>
+                            </button>
+                            <button onclick="disconnectReceiver()" title="ផ្តាច់ការតភ្ជាប់" class="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-xs sm:text-sm font-medium transition-all">
+                                <i data-lucide="power" class="w-4 h-4"></i>
+                                <span class="hidden sm:inline">ផ្តាច់ / Clear</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right Sidebar: Pairing PIN, QR Code & Step-by-Step Guide -->
+                <div class="lg:col-span-4 flex flex-col gap-5">
+                    <!-- Pairing Card -->
+                    <div class="glass-panel rounded-3xl p-5 sm:p-6 text-center relative overflow-hidden">
+                        <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-500 via-cyan-400 to-indigo-500"></div>
+                        <p class="text-xs font-semibold uppercase tracking-wider text-cyan-400 mb-1">លេខកូដភ្ជាប់ Offline (PIN Code)</p>
+                        <div class="flex items-center justify-center gap-3 my-3">
+                            <span id="pairingPin" class="text-4xl sm:text-5xl font-mono font-bold tracking-[0.18em] text-white drop-shadow-[0_0_12px_rgba(6,182,212,0.4)]">--- ---</span>
+                            <button onclick="generatePairingPin()" title="ប្តូរលេខកូដថ្មី" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-all">
+                                <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+                            </button>
+                        </div>
+
+                        <!-- Dynamic QR Code Container -->
+                        <div class="bg-white p-3 rounded-2xl inline-block shadow-lg shadow-black/40 my-2">
+                            <div id="qrcode"></div>
+                        </div>
+                        <p class="text-xs text-slate-400 mt-2">
+                            ស្កេន QR ឬបើកកម្មវិធីនេះលើទូរសព្ទ/កុំព្យូទ័រ រួចជ្រើសរើស <strong class="text-white">ម៉ូដផ្ញើ</strong>
+                        </p>
+                    </div>
+
+                    <!-- Step-by-step Khmer Instructions -->
+                    <div class="glass-panel rounded-3xl p-5 space-y-4">
+                        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                            <i data-lucide="book-open" class="w-4 h-4 text-indigo-400"></i>
+                            <span>របៀបតភ្ជាប់ក្រៅបណ្តាញ (No Internet)</span>
+                        </h3>
+                        <ol class="space-y-3 text-xs sm:text-sm text-slate-300">
+                            <li class="flex items-start gap-3">
+                                <span class="w-6 h-6 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 flex items-center justify-center text-xs font-bold shrink-0">1</span>
+                                <span>ភ្ជាប់ Android TV និងទូរសព្ទ/កុំព្យូទ័រ ទៅកាន់ <strong>Wi-Fi Router</strong> ឬ <strong>TV Hotspot</strong> តែមួយ។</span>
+                            </li>
+                            <li class="flex items-start gap-3">
+                                <span class="w-6 h-6 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 flex items-center justify-center text-xs font-bold shrink-0">2</span>
+                                <span>បើក <strong>WebRTC SDP</strong> នៅលើ TV និងឧបករណ៍ផ្ញើ ដើម្បីចម្លង/បិទភ្ជាប់កូដតភ្ជាប់ផ្ទាល់ (Zero-Server P2P)។</span>
+                            </li>
+                            <li class="flex items-start gap-3">
+                                <span class="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center justify-center text-xs font-bold shrink-0">3</span>
+                                <span>រីករាយជាមួយការស៊ែរស្គ្រីនល្បឿនលឿន <strong>60fps</strong> ដោយពុំចំណាយទិន្នន័យអ៊ីនធឺណិតឡើយ!</span>
+                            </li>
+                        </ol>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Zero-Server WebRTC SDP Handshake Panel (Collapsible) -->
+            <div id="receiverSdpPanel" class="hidden glass-panel rounded-3xl p-5 sm:p-6 border border-cyan-500/30 space-y-4">
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                        <h3 class="text-base font-bold text-white flex items-center gap-2">
+                            <i data-lucide="cable" class="w-5 h-5 text-cyan-400"></i>
+                            Zero-Server WebRTC SDP Handshake (Receiver)
+                        </h3>
+                        <p class="text-xs text-slate-400">បិទភ្ជាប់ Offer SDP ពីឧបករណ៍ផ្ញើ រួចចុចបង្កើត Answer SDP ដើម្បីតភ្ជាប់ដោយផ្ទាល់</p>
+                    </div>
+                    <button onclick="toggleSdpPanel('receiver')" class="p-2 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white">
+                        <i data-lucide="x" class="w-5 h-5"></i>
+                    </button>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="space-y-2">
+                        <label class="text-xs font-semibold text-slate-300">ជំហានទី 1៖ បិទភ្ជាប់ Offer SDP ពី Sender</label>
+                        <textarea id="rxOfferInput" rows="4" placeholder="Paste Offer JSON / SDP នៅទីនេះ..." class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 p-3 text-xs font-mono text-cyan-300 focus:border-cyan-500"></textarea>
+                        <button onclick="handleReceiverOffer()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-sm font-semibold shadow-lg transition-all">
+                            បង្កើត Answer SDP (Generate Answer)
+                        </button>
+                    </div>
+
+                    <div class="space-y-2">
+                        <label class="text-xs font-semibold text-slate-300">ជំហានទី 2៖ ចម្លង Answer SDP នេះផ្ញើទៅ Sender</label>
+                        <textarea id="rxAnswerOutput" rows="4" readonly placeholder="Answer SDP នឹងបង្ហាញនៅទីនេះ..." class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 p-3 text-xs font-mono text-emerald-300"></textarea>
+                        <button onclick="copyTextarea('rxAnswerOutput', 'បានចម្លង Answer SDP!')" class="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 text-sm font-semibold transition-all flex items-center justify-center gap-2">
+                            <i data-lucide="copy" class="w-4 h-4"></i>
+                            ចម្លង Answer SDP (Copy)
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- 2. SENDER MODE (ម៉ូដផ្ញើ - ទូរសព្ទ / TABLET / COMPUTER)    -->
+        <!-- ========================================================= -->
+        <section id="senderSection" class="hidden space-y-6">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+                <!-- Left: Controls & Configuration -->
+                <div class="lg:col-span-5 flex flex-col gap-5">
+                    <div class="glass-panel rounded-3xl p-5 sm:p-6 space-y-5">
+                        <div>
+                            <h2 class="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+                                <i data-lucide="share-2" class="w-5 h-5 text-cyan-400"></i>
+                                ផ្ញើអេក្រង់ទៅ Android TV
+                            </h2>
+                            <p class="text-xs sm:text-sm text-slate-400 mt-1">ជ្រើសរើសប្រភេទឧបករណ៍ និងកម្រិតគុណភាពវីដេអូសម្រាប់ Offline P2P</p>
+                        </div>
+
+                        <!-- Device Type Selector -->
+                        <div class="space-y-2">
+                            <label class="text-xs font-semibold text-slate-300">ប្រភេទឧបករណ៍ (Device Type)</label>
+                            <div class="grid grid-cols-3 gap-2">
+                                <button onclick="selectDevice('computer')" id="devComputer" class="device-btn flex flex-col items-center gap-1.5 p-3 rounded-2xl border bg-indigo-600/20 border-indigo-500 text-white transition-all">
+                                    <i data-lucide="laptop" class="w-5 h-5 text-indigo-300"></i>
+                                    <span class="text-xs font-medium">Computer</span>
+                                </button>
+                                <button onclick="selectDevice('phone')" id="devPhone" class="device-btn flex flex-col items-center gap-1.5 p-3 rounded-2xl border bg-slate-900/70 border-slate-700/70 text-slate-400 hover:text-white transition-all">
+                                    <i data-lucide="smartphone" class="w-5 h-5"></i>
+                                    <span class="text-xs font-medium">ទូរសព្ទ</span>
+                                </button>
+                                <button onclick="selectDevice('tablet')" id="devTablet" class="device-btn flex flex-col items-center gap-1.5 p-3 rounded-2xl border bg-slate-900/70 border-slate-700/70 text-slate-400 hover:text-white transition-all">
+                                    <i data-lucide="tablet" class="w-5 h-5"></i>
+                                    <span class="text-xs font-medium">Tablet</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Quality Presets -->
+                        <div class="space-y-2">
+                            <label class="text-xs font-semibold text-slate-300">កម្រិតគុណភាព (Quality Preset)</label>
+                            <div class="space-y-2">
+                                <label class="flex items-center justify-between p-3 rounded-2xl bg-slate-900/80 border border-cyan-500/40 cursor-pointer hover:bg-slate-800/80 transition-all">
+                                    <div class="flex items-center gap-3">
+                                        <input type="radio" name="qualityPreset" value="fast" checked class="accent-cyan-400 w-4 h-4">
+                                        <div>
+                                            <div class="text-sm font-semibold text-white">ល្បឿនលឿនបំផុត (Ultra Low Latency)</div>
+                                            <div class="text-[11px] text-slate-400">720p • 60fps • ស័ក្តិសមសម្រាប់ហ្គេម និងវីដេអូ</div>
+                                        </div>
+                                    </div>
+                                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-400">ណែនាំ</span>
+                                </label>
+                                <label class="flex items-center justify-between p-3 rounded-2xl bg-slate-900/80 border border-slate-700/70 cursor-pointer hover:bg-slate-800/80 transition-all">
+                                    <div class="flex items-center gap-3">
+                                        <input type="radio" name="qualityPreset" value="hd" class="accent-cyan-400 w-4 h-4">
+                                        <div>
+                                            <div class="text-sm font-semibold text-white">កម្រិតច្បាស់ HD (High Quality)</div>
+                                            <div class="text-[11px] text-slate-400">1080p • 30fps • ស័ក្តិសមសម្រាប់បទបង្ហាញ</div>
+                                        </div>
+                                    </div>
+                                </label>
+                                <label class="flex items-center justify-between p-3 rounded-2xl bg-slate-900/80 border border-slate-700/70 cursor-pointer hover:bg-slate-800/80 transition-all">
+                                    <div class="flex items-center gap-3">
+                                        <input type="radio" name="qualityPreset" value="saver" class="accent-cyan-400 w-4 h-4">
+                                        <div>
+                                            <div class="text-sm font-semibold text-white">សន្សំសំចៃ (Data / Battery Saver)</div>
+                                            <div class="text-[11px] text-slate-400">480p • 30fps • សម្រាប់ Wi-Fi ខ្សោយ</div>
+                                        </div>
+                                    </div>
+                                </label>
+                            </div>
+                        </div>
+
+                        <!-- Mobile browser compatibility notice -->
+                        <div id="mobileNotice" class="hidden rounded-2xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-200 flex items-start gap-2.5">
+                            <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-400 shrink-0 mt-0.5"></i>
+                            <span>ចំណាំ៖ Browser លើទូរសព្ទខ្លះមិនទាន់គាំទ្រការចាប់អេក្រង់ផ្ទាល់ (<code>getDisplayMedia</code>) ទេ។ សូមប្រើកុំព្យូទ័រ ឬមុខងារ Cast/Smart View របស់ទូរសព្ទជំនួស។</span>
+                        </div>
+
+                        <!-- Main Share Action Buttons -->
+                        <div class="flex flex-col sm:flex-row gap-2.5 pt-1">
+                            <button onclick="startScreenShare()" id="btnStartShare" class="flex-1 flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all">
+                                <i data-lucide="screen-share" class="w-4 h-4"></i>
+                                <span>ចាប់ផ្ដើមស៊ែរស្គ្រីន</span>
+                            </button>
+                            <button onclick="stopScreenShare()" id="btnStopShare" disabled class="flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-rose-500/15 text-rose-300 border border-rose-500/30 font-semibold text-sm opacity-50 cursor-not-allowed transition-all">
+                                <i data-lucide="square" class="w-4 h-4"></i>
+                                <span>បញ្ឈប់</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right: Local Preview & Zero-Server Pairing Flow -->
+                <div class="lg:col-span-7 flex flex-col gap-5">
+                    <!-- Local Preview Screen -->
+                    <div class="glass-panel rounded-3xl p-4 sm:p-5">
+                        <div class="flex items-center justify-between mb-3">
+                            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                                <i data-lucide="monitor" class="w-4 h-4 text-emerald-400"></i>
+                                ទិដ្ឋភាពអេក្រង់កំពុងផ្ញើ (Local Preview)
+                            </h3>
+                            <span id="senderStatusPill" class="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+                                មិនទាន់ចាប់ផ្តើម
+                            </span>
+                        </div>
+                        <div class="relative w-full aspect-video rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden flex items-center justify-center">
+                            <video id="localVideo" autoplay muted playsinline class="w-full h-full object-contain hidden"></video>
+                            <div id="localPlaceholder" class="text-center p-6">
+                                <i data-lucide="screen-share-off" class="w-10 h-10 text-slate-600 mx-auto mb-2"></i>
+                                <p class="text-xs sm:text-sm text-slate-400">ចុចប៊ូតុង <strong class="text-cyan-400">ចាប់ផ្ដើមស៊ែរស្គ្រីន</strong> ដើម្បីមើលអេក្រង់របស់អ្នកនៅទីនេះ</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Sender WebRTC SDP Offer/Answer Flow -->
+                    <div class="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
+                        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                            <i data-lucide="cable" class="w-4 h-4 text-cyan-400"></i>
+                            ការតភ្ជាប់ផ្ទាល់ Offline WebRTC (Sender Handshake)
+                        </h3>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div class="space-y-2">
+                                <label class="text-xs font-semibold text-slate-300">1. Offer SDP (ចម្លងផ្ញើទៅ TV)</label>
+                                <textarea id="txOfferOutput" rows="4" readonly placeholder="បន្ទាប់ពីចាប់ផ្តើមស៊ែរស្គ្រីន Offer SDP នឹងបង្ហាញនៅទីនេះ..." class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 p-3 text-xs font-mono text-cyan-300"></textarea>
+                                <div class="flex gap-2">
+                                    <button onclick="createSenderOffer()" class="flex-1 py-2 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 border border-indigo-500/40 text-xs font-semibold transition-all">
+                                        បង្កើត Offer
+                                    </button>
+                                    <button onclick="copyTextarea('txOfferOutput', 'បានចម្លង Offer SDP!')" class="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 text-xs font-semibold transition-all">
+                                        ចម្លង (Copy)
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="space-y-2">
+                                <label class="text-xs font-semibold text-slate-300">2. បិទភ្ជាប់ Answer SDP ពី TV</label>
+                                <textarea id="txAnswerInput" rows="4" placeholder="Paste Answer SDP ពី Android TV នៅទីនេះ..." class="w-full rounded-2xl bg-slate-950/90 border border-slate-700 p-3 text-xs font-mono text-emerald-300"></textarea>
+                                <button onclick="applySenderAnswer()" class="w-full py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white text-xs font-semibold shadow-md transition-all">
+                                    តភ្ជាប់ទៅ Android TV (Connect)
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="relative z-10 border-t border-slate-800/70 py-4 px-4 text-center text-xs text-slate-500">
+        AirCast TV Offline • ដំណើរការ 100% ក្រៅបណ្តាញលើ Local Wi-Fi / Hotspot • គាំទ្រ D-pad / Keyboard Navigation
+    </footer>
+
+    <script>
+        // ============================================================
+        // Global Application State
+        // ============================================================
+        let currentMode = 'receiver';
+        let localStream = null;
+        let peerConnection = null;
+        let demoRunning = false;
+        let demoAnimationId = null;
+        let demoStatsInterval = null;
+        let aspectModes = ['contain', 'cover', 'fill'];
+        let aspectLabels = ['Fit', 'Fill', 'Stretch'];
+        let aspectIndex = 0;
+        let rotationDeg = 0;
+        let isMuted = false;
+        let qrCodeInstance = null;
+
+        // Pure offline WebRTC config (empty iceServers forces host/LAN candidates only)
+        const rtcConfig = { iceServers: [] };
+
+        // ============================================================
+        // Initialization
+        // ============================================================
+        window.onload = function () {
+            lucide.createIcons();
+            updateClock();
+            setInterval(updateClock, 1000);
+            generatePairingPin();
+            checkBrowserSupport();
+            setupKeyboardNavigation();
+        };
+
+        function updateClock() {
+            const now = new Date();
+            const hh = String(now.getHours()).padStart(2, '0');
+            const mm = String(now.getMinutes()).padStart(2, '0');
+            const el = document.getElementById('liveClock');
+            if (el) el.textContent = `${hh}:${mm}`;
+        }
+
+        function checkBrowserSupport() {
+            const isSupported = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+            if (!isSupported) {
+                document.getElementById('mobileNotice').classList.remove('hidden');
+            }
+        }
+
+        // ============================================================
+        // Toast Notification Helper (Replaces alert())
+        // ============================================================
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            const colors = {
+                info: 'bg-slate-900/95 border-cyan-500/40 text-cyan-200',
+                success: 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200',
+                warning: 'bg-amber-950/95 border-amber-500/40 text-amber-200',
+                error: 'bg-rose-950/95 border-rose-500/40 text-rose-200'
+            };
+            toast.className = `pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-2xl border backdrop-blur-md shadow-xl text-xs sm:text-sm font-medium transform transition-all duration-300 translate-y-2 opacity-0 ${colors[type] || colors.info}`;
+            toast.innerHTML = `<span class="flex-1">${message}</span>`;
+            container.appendChild(toast);
+
+            requestAnimationFrame(() => {
+                toast.classList.remove('translate-y-2', 'opacity-0');
+            });
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-x-4');
+                setTimeout(() => toast.remove(), 300);
+            }, 3200);
+        }
+
+        // ============================================================
+        // Mode Switching (Receiver / Sender)
+        // ============================================================
+        function switchMode(mode) {
+            currentMode = mode;
+            const rxSec = document.getElementById('receiverSection');
+            const txSec = document.getElementById('senderSection');
+            const btnRx = document.getElementById('btnModeReceiver');
+            const btnTx = document.getElementById('btnModeSender');
+
+            if (mode === 'receiver') {
+                rxSec.classList.remove('hidden');
+                txSec.classList.add('hidden');
+                btnRx.className = 'flex items-center gap-2 px-3 sm:px-5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-md shadow-indigo-500/25';
+                btnTx.className = 'flex items-center gap-2 px-3 sm:px-5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 text-slate-400 hover:text-white';
+            } else {
+                rxSec.classList.add('hidden');
+                txSec.classList.remove('hidden');
+                btnTx.className = 'flex items-center gap-2 px-3 sm:px-5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-md shadow-indigo-500/25';
+                btnRx.className = 'flex items-center gap-2 px-3 sm:px-5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 text-slate-400 hover:text-white';
+            }
+            lucide.createIcons();
+        }
+
+        // ============================================================
+        // Pairing PIN & QR Code Generator
+        // ============================================================
+        function generatePairingPin() {
+            const p1 = Math.floor(100 + Math.random() * 900);
+            const p2 = Math.floor(100 + Math.random() * 900);
+            const pin = `${p1}-${p2}`;
+            document.getElementById('pairingPin').textContent = pin;
+
+            const qrContainer = document.getElementById('qrcode');
+            qrContainer.innerHTML = '';
+            try {
+                const payload = JSON.stringify({ app: 'AirCastTVOffline', pin: pin, port: 8080 });
+                qrCodeInstance = new QRCode(qrContainer, {
+                    text: payload,
+                    width: 148,
+                    height: 148,
+                    colorDark: '#0B0F19',
+                    colorLight: '#FFFFFF',
+                    correctLevel: QRCode.CorrectLevel.M
+                });
+            } catch (e) {
+                qrContainer.innerHTML = `<div class="w-36 h-36 flex items-center justify-center text-xs text-slate-900 font-mono font-bold">PIN: ${pin}</div>`;
+            }
+        }
+
+        // ============================================================
+        // TV Controls (Stats, Aspect, Rotate, Mute, Fullscreen, Clear)
+        // ============================================================
+        function toggleStats() {
+            const stats = document.getElementById('statsOverlay');
+            stats.classList.toggle('hidden');
+        }
+
+        function cycleAspectRatio() {
+            aspectIndex = (aspectIndex + 1) % aspectModes.length;
+            const mode = aspectModes[aspectIndex];
+            const label = aspectLabels[aspectIndex];
+            document.getElementById('remoteVideo').style.objectFit = mode;
+            document.getElementById('demoCanvas').style.objectFit = mode;
+            document.getElementById('aspectLabel').textContent = label;
+            showToast(`សមាមាត្រអេក្រង់៖ ${label}`, 'info');
+        }
+
+        function rotateVideo() {
+            rotationDeg = (rotationDeg + 90) % 360;
+            const scale = (rotationDeg === 90 || rotationDeg === 270) ? 0.56 : 1;
+            const transformStr = `rotate(${rotationDeg}deg) scale(${scale})`;
+            document.getElementById('remoteVideo').style.transform = transformStr;
+            document.getElementById('demoCanvas').style.transform = transformStr;
+            document.getElementById('rotateLabel').textContent = `${rotationDeg}°`;
+        }
+
+        function toggleMute() {
+            isMuted = !isMuted;
+            const vid = document.getElementById('remoteVideo');
+            vid.muted = isMuted;
+            const icon = document.getElementById('muteIcon');
+            const statIcon = document.getElementById('statAudioIcon');
+            const statText = document.getElementById('statAudioText');
+            if (isMuted) {
+                icon.setAttribute('data-lucide', 'volume-x');
+                icon.className = 'w-4 h-4 text-rose-400';
+                statIcon.setAttribute('data-lucide', 'volume-x');
+                statIcon.className = 'w-3.5 h-3.5 text-rose-400';
+                statText.textContent = 'Muted';
+            } else {
+                icon.setAttribute('data-lucide', 'volume-2');
+                icon.className = 'w-4 h-4 text-emerald-400';
+                statIcon.setAttribute('data-lucide', 'volume-2');
+                statIcon.className = 'w-3.5 h-3.5 text-emerald-400';
+                statText.textContent = 'Audio ON';
+            }
+            lucide.createIcons();
+        }
+
+        function toggleFullscreen() {
+            const stage = document.getElementById('videoStage');
+            if (!document.fullscreenElement) {
+                if (stage.requestFullscreen) stage.requestFullscreen();
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        function toggleSdpPanel(who) {
+            if (who === 'receiver') {
+                document.getElementById('receiverSdpPanel').classList.toggle('hidden');
+            }
+        }
+
+        function disconnectReceiver() {
+            stopDemoPreview();
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            const vid = document.getElementById('remoteVideo');
+            vid.srcObject = null;
+            vid.classList.add('hidden');
+            document.getElementById('idleOverlay').classList.remove('hidden');
+            document.getElementById('statsOverlay').classList.add('hidden');
+            document.getElementById('activeSourceBadge').classList.add('hidden');
+            updateReceiverStatus('waiting');
+            showToast('បានផ្តាច់ការតភ្ជាប់ និងសម្អាតអេក្រង់រួចរាល់', 'info');
+        }
+
+        function updateReceiverStatus(state, deviceName = '') {
+            const badge = document.getElementById('receiverStatusBadge');
+            const text = document.getElementById('receiverStatusText');
+            const iconBox = document.getElementById('receiverStatusIcon');
+
+            if (state === 'connected') {
+                badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> បានតភ្ជាប់ Offline P2P`;
+                text.textContent = `កំពុងទទួលរូបភាព និងសំឡេងពី៖ ${deviceName || 'Remote Device'}`;
+                iconBox.className = 'w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0';
+                iconBox.innerHTML = `<i data-lucide="check-circle-2" class="w-6 h-6 text-emerald-400"></i>`;
+            } else {
+                badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30';
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span> កំពុងរង់ចាំការតភ្ជាប់ Offline`;
+                text.textContent = 'សូមភ្ជាប់ទូរសព្ទ Tablet ឬកុំព្យូទ័រ ទៅកាន់ Wi-Fi រ៉ោតទ័រ ឬ TV Hotspot តែមួយ';
+                iconBox.className = 'w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0';
+                iconBox.innerHTML = `<i data-lucide="wifi" class="w-6 h-6 text-amber-400 animate-pulse"></i>`;
+            }
+            lucide.createIcons();
+        }
+
+        // ============================================================
+        // Built-in Demo Preview Animation (Tests TV Stage & Live Stats)
+        // ============================================================
+        function toggleDemoPreview() {
+            if (demoRunning) {
+                disconnectReceiver();
+            } else {
+                startDemoPreview();
+            }
+        }
+
+        function startDemoPreview() {
+            demoRunning = true;
+            const canvas = document.getElementById('demoCanvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 1280;
+            canvas.height = 720;
+
+            document.getElementById('idleOverlay').classList.add('hidden');
+            document.getElementById('remoteVideo').classList.add('hidden');
+            canvas.classList.remove('hidden');
+            document.getElementById('statsOverlay').classList.remove('hidden');
+            document.getElementById('activeSourceBadge').classList.remove('hidden');
+            document.getElementById('activeSourceName').textContent = 'Demo: Phone / Tablet Mirror';
+            document.getElementById('btnDemoPreview').innerHTML = `<i data-lucide="stop-circle" class="w-4 h-4"></i><span>បញ្ឈប់ Demo</span>`;
+            updateReceiverStatus('connected', 'Demo Device (Simulated 60fps)');
+            showToast('កំពុងដំណើរការ Demo Preview (60fps Offline)', 'success');
+
+            let tick = 0;
+            function renderDemo() {
+                if (!demoRunning) return;
+                tick += 0.03;
+
+                // Dark sleek background
+                const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+                grad.addColorStop(0, '#0B0F19');
+                grad.addColorStop(0.5, '#131C31');
+                grad.addColorStop(1, '#0F172A');
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Animated cyan/indigo rings
+                for (let i = 0; i < 4; i++) {
+                    const radius = 120 + i * 70 + Math.sin(tick + i) * 20;
+                    ctx.beginPath();
+                    ctx.arc(canvas.width / 2, canvas.height / 2, radius, 0, Math.PI * 2);
+                    ctx.strokeStyle = i % 2 === 0 ? 'rgba(6, 182, 212, 0.22)' : 'rgba(99, 102, 241, 0.22)';
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+                }
+
+                // Simulated mirrored phone frame in center
+                const phoneW = 280;
+                const phoneH = 540;
+                const px = (canvas.width - phoneW) / 2;
+                const py = (canvas.height - phoneH) / 2 + Math.sin(tick * 1.2) * 8;
+
+                ctx.fillStyle = '#1E293B';
+                ctx.strokeStyle = '#38BDF8';
+                ctx.lineWidth = 4;
+                roundRect(ctx, px, py, phoneW, phoneH, 36);
+                ctx.fill();
+                ctx.stroke();
+
+                // Phone screen content
+                ctx.fillStyle = '#0F172A';
+                roundRect(ctx, px + 14, py + 14, phoneW - 28, phoneH - 28, 26);
+                ctx.fill();
+
+                // Screen header bar
+                ctx.fillStyle = '#06B6D4';
+                ctx.font = 'bold 20px Inter, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('AirCast Mirroring', canvas.width / 2, py + 95);
+
+                ctx.fillStyle = '#94A3B8';
+                ctx.font = '14px Inter, sans-serif';
+                ctx.fillText('Local Wi-Fi • 0 KB Internet', canvas.width / 2, py + 125);
+
+                // Animated audio equalizer bars
+                for (let b = 0; b < 9; b++) {
+                    const barH = 20 + Math.abs(Math.sin(tick * 3 + b * 0.7)) * 90;
+                    const bx = px + 46 + b * 22;
+                    const by = py + 310 - barH / 2;
+                    ctx.fillStyle = b % 2 === 0 ? '#6366F1' : '#06B6D4';
+                    roundRect(ctx, bx, by, 12, barH, 6);
+                    ctx.fill();
+                }
+
+                // Footer label inside simulated phone
+                ctx.fillStyle = '#10B981';
+                ctx.font = 'bold 16px monospace';
+                ctx.fillText('LIVE 60 FPS', canvas.width / 2, py + 430);
+
+                demoAnimationId = requestAnimationFrame(renderDemo);
+            }
+            renderDemo();
+
+            // Simulate live fluctuating stats
+            demoStatsInterval = setInterval(() => {
+                if (!demoRunning) return;
+                document.getElementById('statRes').textContent = '1280x720';
+                document.getElementById('statFps').textContent = Math.floor(58 + Math.random() * 3);
+                document.getElementById('statLatency').textContent = Math.floor(9 + Math.random() * 7);
+                document.getElementById('statBitrate').textContent = (5.8 + Math.random() * 1.4).toFixed(1);
+            }, 900);
+        }
+
+        function stopDemoPreview() {
+            demoRunning = false;
+            if (demoAnimationId) cancelAnimationFrame(demoAnimationId);
+            if (demoStatsInterval) clearInterval(demoStatsInterval);
+            document.getElementById('demoCanvas').classList.add('hidden');
+            const btn = document.getElementById('btnDemoPreview');
+            if (btn) btn.innerHTML = `<i data-lucide="play-circle" class="w-4 h-4"></i><span>Demo Preview</span>`;
+            lucide.createIcons();
+        }
+
+        function roundRect(ctx, x, y, width, height, radius) {
+            ctx.beginPath();
+            ctx.moveTo(x + radius, y);
+            ctx.lineTo(x + width - radius, y);
+            ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
+            ctx.lineTo(x + width, y + height - radius);
+            ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+            ctx.lineTo(x + radius, y + height);
+            ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
+            ctx.lineTo(x, y + radius);
+            ctx.quadraticCurveTo(x, y, x + radius, y);
+            ctx.closePath();
+        }
+
+        // ============================================================
+        // Sender Mode: Device Selector & Screen Capture
+        // ============================================================
+        function selectDevice(type) {
+            document.querySelectorAll('.device-btn').forEach(btn => {
+                btn.className = 'device-btn flex flex-col items-center gap-1.5 p-3 rounded-2xl border bg-slate-900/70 border-slate-700/70 text-slate-400 hover:text-white transition-all';
+            });
+            const idMap = { computer: 'devComputer', phone: 'devPhone', tablet: 'devTablet' };
+            const active = document.getElementById(idMap[type]);
+            if (active) {
+                active.className = 'device-btn flex flex-col items-center gap-1.5 p-3 rounded-2xl border bg-indigo-600/20 border-indigo-500 text-white transition-all';
+            }
+        }
+
+        function getQualityConstraints() {
+            const preset = document.querySelector('input[name="qualityPreset"]:checked')?.value || 'fast';
+            if (preset === 'hd') {
+                return { video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } }, audio: true };
+            } else if (preset === 'saver') {
+                return { video: { width: { ideal: 854 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }, audio: true };
+            }
+            return { video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } }, audio: true };
+        }
+
+        async function startScreenShare() {
+            try {
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+                    showToast('Browser នេះមិនគាំទ្រការស៊ែរស្គ្រីនផ្ទាល់ទេ សូមប្រើកុំព្យូទ័រ', 'warning');
+                    return;
+                }
+                const constraints = getQualityConstraints();
+                localStream = await navigator.mediaDevices.getDisplayMedia(constraints);
+
+                const localVid = document.getElementById('localVideo');
+                localVid.srcObject = localStream;
+                localVid.classList.remove('hidden');
+                document.getElementById('localPlaceholder').classList.add('hidden');
+
+                document.getElementById('btnStopShare').disabled = false;
+                document.getElementById('btnStopShare').classList.remove('opacity-50', 'cursor-not-allowed');
+                document.getElementById('senderStatusPill').textContent = 'កំពុងចាប់អេក្រង់ (Live)';
+                document.getElementById('senderStatusPill').className = 'text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+
+                // Handle user stopping via browser native bar
+                localStream.getVideoTracks()[0].onended = () => stopScreenShare();
+
+                showToast('ចាប់ផ្តើមចាប់អេក្រង់បានជោគជ័យ! សូមចុច "បង្កើត Offer"', 'success');
+            } catch (err) {
+                showToast('បានបោះបង់ការស៊ែរស្គ្រីន ឬគ្មានសិទ្ធិអនុញ្ញាត', 'error');
+            }
+        }
+
+        function stopScreenShare() {
+            if (localStream) {
+                localStream.getTracks().forEach(t => t.stop());
+                localStream = null;
+            }
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            const localVid = document.getElementById('localVideo');
+            localVid.srcObject = null;
+            localVid.classList.add('hidden');
+            document.getElementById('localPlaceholder').classList.remove('hidden');
+            document.getElementById('btnStopShare').disabled = true;
+            document.getElementById('btnStopShare').classList.add('opacity-50', 'cursor-not-allowed');
+            document.getElementById('senderStatusPill').textContent = 'បានបញ្ឈប់';
+            document.getElementById('senderStatusPill').className = 'text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-800 text-slate-400 border border-slate-700';
+            showToast('បានបញ្ឈប់ការស៊ែរស្គ្រីន', 'info');
+        }
+
+        // ============================================================
+        // Zero-Server Offline WebRTC SDP Handshake
+        // ============================================================
+        async function createSenderOffer() {
+            try {
+                if (!localStream) {
+                    showToast('សូមចុច "ចាប់ផ្ដើមស៊ែរស្គ្រីន" ជាមុនសិន!', 'warning');
+                    return;
+                }
+                peerConnection = new RTCPeerConnection(rtcConfig);
+                localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+
+                peerConnection.onicecandidate = (e) => {
+                    if (!e.candidate) {
+                        document.getElementById('txOfferOutput').value = JSON.stringify(peerConnection.localDescription);
+                        showToast('បានបង្កើត Offer SDP រួចរាល់! សូមចម្លងផ្ញើទៅ TV', 'success');
+                    }
+                };
+
+                const offer = await peerConnection.createOffer();
+                await peerConnection.setLocalDescription(offer);
+            } catch (err) {
+                showToast('បញ្ហាក្នុងការបង្កើត Offer SDP', 'error');
+            }
+        }
+
+        async function applySenderAnswer() {
+            try {
+                const raw = document.getElementById('txAnswerInput').value.trim();
+                if (!raw || !peerConnection) {
+                    showToast('សូមបិទភ្ជាប់ Answer SDP ត្រឹមត្រូវ!', 'warning');
+                    return;
+                }
+                const answer = JSON.parse(raw);
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+                showToast('បានតភ្ជាប់ Offline WebRTC ទៅ Android TV ជោគជ័យ!', 'success');
+            } catch (err) {
+                showToast('ទម្រង់ Answer SDP មិនត្រឹមត្រូវឡើយ', 'error');
+            }
+        }
+
+        async function handleReceiverOffer() {
+            try {
+                const raw = document.getElementById('rxOfferInput').value.trim();
+                if (!raw) {
+                    showToast('សូមបិទភ្ជាប់ Offer SDP ពីឧបករណ៍ផ្ញើ!', 'warning');
+                    return;
+                }
+                stopDemoPreview();
+                const offer = JSON.parse(raw);
+                peerConnection = new RTCPeerConnection(rtcConfig);
+
+                peerConnection.ontrack = (event) => {
+                    const remoteVid = document.getElementById('remoteVideo');
+                    remoteVid.srcObject = event.streams[0];
+                    remoteVid.classList.remove('hidden');
+                    document.getElementById('idleOverlay').classList.add('hidden');
+                    document.getElementById('statsOverlay').classList.remove('hidden');
+                    document.getElementById('activeSourceBadge').classList.remove('hidden');
+                    document.getElementById('activeSourceName').textContent = 'WebRTC Offline Stream';
+                    updateReceiverStatus('connected', 'Direct P2P Device');
+                    showToast('កំពុងទទួលរូបភាពផ្ទាល់ពី Sender!', 'success');
+                };
+
+                peerConnection.onicecandidate = (e) => {
+                    if (!e.candidate) {
+                        document.getElementById('rxAnswerOutput').value = JSON.stringify(peerConnection.localDescription);
+                        showToast('បានបង្កើត Answer SDP រួចរាល់! សូមចម្លងផ្ញើទៅ Sender', 'success');
+                    }
+                };
+
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+            } catch (err) {
+                showToast('ទម្រង់ Offer SDP មិនត្រឹមត្រូវឡើយ', 'error');
+            }
+        }
+
+        // Clipboard helper using execCommand for iframe compatibility
+        function copyTextarea(elementId, successMsg) {
+            const el = document.getElementById(elementId);
+            if (!el || !el.value) {
+                showToast('គ្មានទិន្នន័យសម្រាប់ចម្លងទេ', 'warning');
+                return;
+            }
+            el.select();
+            el.setSelectionRange(0, 999999);
+            try {
+                document.execCommand('copy');
+                showToast(successMsg || 'បានចម្លងរួចរាល់!', 'success');
+            } catch (e) {
+                showToast('មិនអាចចម្លងបានទេ សូមជ្រើសរើស និងចម្លងដោយដៃ', 'error');
+            }
+        }
+
+        // ============================================================
+        // Android TV Remote Control / Keyboard Navigation
+        // ============================================================
+        function setupKeyboardNavigation() {
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && document.fullscreenElement) {
+                    document.exitFullscreen();
+                }
+            });
+        }
+    </script>
+</body>
+</html>

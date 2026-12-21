@@ -1,0 +1,6 @@
+{
+  "name": "AirCast TV Offline",
+  "description": "Offline local Wi-Fi screen mirroring receiver and sender for Android TV with D-pad navigation, WebRTC P2P signaling, PWA installation, and ready-to-build Android TV APK project export.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
