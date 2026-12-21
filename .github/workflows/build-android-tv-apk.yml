@@ -1,0 +1,80 @@
+name: Build & Release Android TV APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'Android TV App Name'
+        required: false
+        default: 'AirCast TV Offline'
+      package_id:
+        description: 'Android Package ID'
+        required: false
+        default: 'com.aircast.tv.offline'
+      version_name:
+        description: 'Version Name (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production web app
+        run: npm run build
+
+      - name: Generate Android TV Kotlin/Leanback project
+        env:
+          ANDROID_APP_NAME: ${{ inputs.app_name || 'AirCast TV Offline' }}
+          ANDROID_PACKAGE_ID: ${{ inputs.package_id || 'com.aircast.tv.offline' }}
+          ANDROID_VERSION_NAME: ${{ inputs.version_name || '1.0.0' }}
+        run: node scripts/export-android.ts
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Android TV Debug APK
+        working-directory: android-tv
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK asset
+        run: cp android-tv/app/build/outputs/apk/debug/app-debug.apk AirCast-TV-Offline.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirCast-TV-Offline-APK
+          path: AirCast-TV-Offline.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: AirCast-TV-Offline.apk
+          generate_release_notes: true
