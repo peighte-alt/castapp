@@ -72,10 +72,30 @@ export default function App() {
 
   const t = copy[lang];
 
-  const navItems: Array<{ id: AppTab; label: string; icon: typeof Tv }> = [
-    { id: 'receiver', label: t.navReceiver, icon: Tv },
-    { id: 'sender', label: t.navSender, icon: Smartphone },
-    { id: 'install', label: t.navInstall, icon: MonitorDown },
+  const navItems: Array<{
+    id: AppTab;
+    label: string;
+    shortLabel: string;
+    icon: typeof Tv;
+  }> = [
+    {
+      id: 'receiver',
+      label: t.navReceiver,
+      shortLabel: lang === 'km' ? 'ទទួល' : 'Receive',
+      icon: Tv,
+    },
+    {
+      id: 'sender',
+      label: t.navSender,
+      shortLabel: lang === 'km' ? 'ផ្ញើ' : 'Cast',
+      icon: Smartphone,
+    },
+    {
+      id: 'install',
+      label: t.navInstall,
+      shortLabel: 'APK',
+      icon: MonitorDown,
+    },
   ];
 
   const toastToneClass: Record<ToastMessage['tone'], string> = {
@@ -88,21 +108,21 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Navigation Bar — clean 3-zone contract */}
-      <header className="sticky top-0 z-30 bg-[#090C12]/90 backdrop-blur-md border-b border-slate-800/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
+      <header className="sticky top-0 z-30 bg-[#090C12]/95 backdrop-blur-md border-b border-slate-800/80 overflow-x-hidden">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Single-line brand wordmark */}
           <button
             type="button"
             onClick={() => setTab('receiver')}
-            className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             AirCast
           </button>
 
-          {/* Zone 2: Concise single-line navigation links */}
+          {/* Zone 2: Concise single-line navigation links (no clipping on mobile) */}
           <nav
             aria-label="Primary navigation"
-            className="flex items-center gap-4 sm:gap-7 overflow-x-auto"
+            className="flex items-center h-full gap-4 sm:gap-7"
           >
             {navItems.map((item) => {
               const active = tab === item.id;
@@ -111,13 +131,14 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`relative py-2 text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`relative h-full inline-flex items-center text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     active ? 'text-white' : 'text-slate-400 hover:text-slate-100'
                   }`}
                 >
-                  {item.label}
+                  <span className="sm:hidden">{item.shortLabel}</span>
+                  <span className="hidden sm:inline">{item.label}</span>
                   {active && (
-                    <span className="absolute left-0 right-0 -bottom-[17px] h-0.5 bg-cyan-400 rounded-full" />
+                    <span className="absolute left-0 right-0 bottom-0 h-0.5 bg-cyan-400 rounded-full" />
                   )}
                 </button>
               );
@@ -132,7 +153,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8">
         {tab === 'receiver' && (
           <ReceiverView
             lang={lang}
@@ -149,6 +170,7 @@ export default function App() {
             lang={lang}
             initialPin={initialPin}
             rooms={rooms}
+            networkInfo={networkInfo}
             wsConnected={wsConnected}
             sendSignal={sendSignal}
             latestSignal={latestSignal}

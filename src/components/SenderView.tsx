@@ -13,13 +13,14 @@ import {
 } from 'lucide-react';
 import { copy } from '../i18n/copy';
 import { copyToClipboard, formatPinInput } from '../utils/clipboard';
-import type { ActiveRoom, DeviceType, Lang, QualityPreset } from '../types/aircast';
+import type { ActiveRoom, DeviceType, Lang, NetworkInfo, QualityPreset } from '../types/aircast';
 import type { SignalMessage } from '../hooks/useSignalingSocket';
 
 interface SenderViewProps {
   lang: Lang;
   initialPin: string;
   rooms: ActiveRoom[];
+  networkInfo: NetworkInfo | null;
   wsConnected: boolean;
   sendSignal: (payload: Record<string, unknown>) => boolean;
   latestSignal: SignalMessage | null;
@@ -32,16 +33,37 @@ export function SenderView({
   lang,
   initialPin,
   rooms,
+  networkInfo,
   wsConnected,
   sendSignal,
   latestSignal,
   onToast,
 }: SenderViewProps) {
   const t = copy[lang];
+  const canNativeCast =
+    typeof window !== 'undefined' &&
+    typeof window.AndroidTVBridge?.startNativeScreenCast === 'function';
+  const defaultServerUrl =
+    typeof window !== 'undefined' &&
+    window.location.hostname !== '127.0.0.1' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== 'appassets.androidplatform.net'
+      ? window.location.origin
+      : networkInfo?.primaryOrigin && !networkInfo.primaryOrigin.includes('127.0.0.1')
+      ? ''
+      : '';
+
   const [targetPin, setTargetPin] = useState(initialPin);
-  const [deviceType, setDeviceType] = useState<DeviceType>('computer');
+  const [targetServerUrl, setTargetServerUrl] = useState(defaultServerUrl);
+  const [deviceType, setDeviceType] = useState<DeviceType>(canNativeCast ? 'phone' : 'computer');
   const [quality, setQuality] = useState<QualityPreset>('fast');
   const [capturing, setCapturing] = useState(false);
+  const [nativeCasting, setNativeCasting] = useState<boolean>(() =>
+    typeof window !== 'undefined' &&
+    typeof window.AndroidTVBridge?.isNativeScreenCasting === 'function'
+      ? window.AndroidTVBridge.isNativeScreenCasting()
+      : false
+  );
   const [castingState, setCastingState] = useState<'idle' | 'connecting' | 'connected'>('idle');
   const [connectedTvName, setConnectedTvName] = useState('');
   const [showManualSdp, setShowManualSdp] = useState(false);
@@ -60,7 +82,42 @@ export function SenderView({
     if (initialPin) setTargetPin(initialPin);
   }, [initialPin]);
 
+  useEffect(() => {
+    if (!canNativeCast) return;
+    const onNativeState = (event: Event) => {
+      const custom = event as CustomEvent<{ state?: string; message?: string; pin?: string; target?: string }>;
+      const state = custom.detail?.state || 'idle';
+      if (state === 'active') {
+        setNativeCasting(true);
+        setCastingState('connected');
+        setConnectedTvName(custom.detail?.pin ? `PIN ${custom.detail.pin}` : 'Wi-Fi Receiver');
+        onToast(
+          lang === 'km' ? 'កំពុងបញ្ចាំងអេក្រង់ទូរសព្ទផ្ទាល់' : 'Live phone screen casting started',
+          'success'
+        );
+      } else if (state === 'error') {
+        setNativeCasting(false);
+        setCastingState('idle');
+        setConnectedTvName('');
+        onToast(
+          custom.detail?.message || (lang === 'km' ? 'មិនអាចចាប់អេក្រង់បានទេ' : 'Screen capture failed'),
+          'error'
+        );
+      } else {
+        setNativeCasting(false);
+        setCastingState('idle');
+        setConnectedTvName('');
+      }
+    };
+    window.addEventListener('aircast:native-cast-state', onNativeState);
+    return () => window.removeEventListener('aircast:native-cast-state', onNativeState);
+  }, [canNativeCast, lang, onToast]);
+
   const stopAll = useCallback(() => {
+    if (canNativeCast && window.AndroidTVBridge?.stopNativeScreenCast) {
+      window.AndroidTVBridge.stopNativeScreenCast();
+      setNativeCasting(false);
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((tr) => tr.stop());
       streamRef.current = null;
@@ -76,7 +133,38 @@ export function SenderView({
     setCastingState('idle');
     setConnectedTvName('');
     sendSignal({ type: 'room:leave' });
-  }, [sendSignal]);
+  }, [canNativeCast, sendSignal]);
+
+  const startNativeCast = (pinOverride?: string) => {
+    const pinToUse = formatPinInput(pinOverride || targetPin);
+    if (pinToUse.length !== 7) {
+      onToast(
+        lang === 'km' ? 'សូមបញ្ចូលលេខកូដ PIN 6 ខ្ទង់របស់ឧបករណ៍ទទួល' : 'Enter a valid 6-digit receiver PIN',
+        'warning'
+      );
+      return;
+    }
+    const rawUrl = targetServerUrl.trim();
+    if (!rawUrl) {
+      onToast(
+        lang === 'km'
+          ? 'សូមបញ្ចូល IP របស់ឧបករណ៍ទទួល (ឧ. 192.168.1.7:3000)'
+          : 'Enter the receiver Wi-Fi address (e.g. 192.168.1.7:3000)',
+        'warning'
+      );
+      return;
+    }
+    const normalizedUrl = /^https?:\/\//i.test(rawUrl)
+      ? rawUrl.replace(/\/+$/, '')
+      : `http://${rawUrl.replace(/\/+$/, '')}`;
+    setTargetPin(pinToUse);
+    setTargetServerUrl(normalizedUrl);
+    setCastingState('connecting');
+    const senderLabel =
+      window.AndroidTVBridge?.getDeviceName?.() ||
+      (deviceType === 'phone' ? 'Phone' : deviceType === 'tablet' ? 'Tablet' : 'Computer');
+    window.AndroidTVBridge?.startNativeScreenCast?.(normalizedUrl, pinToUse, senderLabel, quality);
+  };
 
   const getConstraints = (): MediaStreamConstraints => {
     if (quality === 'hd') {
@@ -98,8 +186,11 @@ export function SenderView({
   };
 
   const startCapture = async (): Promise<MediaStream | null> => {
+    if (canNativeCast) {
+      startNativeCast();
+      return null;
+    }
     if (!supportsDisplayMedia) {
-      onToast(t.mobileUnsupported, 'warning');
       return null;
     }
     try {
@@ -130,6 +221,10 @@ export function SenderView({
   };
 
   const castToTv = async (pinOverride?: string) => {
+    if (canNativeCast) {
+      startNativeCast(pinOverride);
+      return;
+    }
     const pinToUse = formatPinInput(pinOverride || targetPin);
     if (pinToUse.length !== 7) {
       onToast(
@@ -404,6 +499,24 @@ export function SenderView({
             )}
           </div>
 
+          {/* Receiver Wi-Fi address for native APK screen casting */}
+          {canNativeCast && (
+            <div className="space-y-2">
+              <label htmlFor="receiver-url-input" className="text-xs font-medium text-slate-300 block">
+                {lang === 'km' ? 'អាសយដ្ឋាន Wi-Fi របស់ឧបករណ៍ទទួល' : 'Receiver Wi-Fi Address'}
+              </label>
+              <input
+                id="receiver-url-input"
+                type="text"
+                inputMode="url"
+                value={targetServerUrl}
+                onChange={(e) => setTargetServerUrl(e.target.value)}
+                placeholder="192.168.1.7:3000"
+                className="w-full rounded-xl bg-[#090C12] border border-slate-700/80 px-4 py-3 font-mono text-sm text-cyan-300 placeholder:text-slate-600"
+              />
+            </div>
+          )}
+
           {/* PIN input */}
           <div className="space-y-2">
             <label htmlFor="pin-input" className="text-xs font-medium text-slate-300 block">
@@ -476,7 +589,7 @@ export function SenderView({
             </div>
           </div>
 
-          {!supportsDisplayMedia && (
+          {!canNativeCast && !supportsDisplayMedia && (
             <div className="space-y-3 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-xs text-amber-200 leading-relaxed">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -498,29 +611,31 @@ export function SenderView({
 
           {/* Action buttons */}
           <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-            {!capturing ? (
+            {!capturing && !nativeCasting ? (
               <button
                 type="button"
-                onClick={() => (targetPin.length === 7 ? castToTv() : startCapture())}
+                onClick={() => (canNativeCast || targetPin.length === 7 ? castToTv() : startCapture())}
                 className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-sm font-semibold transition-colors cursor-pointer"
               >
                 <Cast className="w-4 h-4" />
-                <span>{targetPin.length === 7 ? t.castNowBtn : t.startShareBtn}</span>
+                <span>{canNativeCast || targetPin.length === 7 ? t.castNowBtn : t.startShareBtn}</span>
               </button>
             ) : (
               <>
-                <button
-                  type="button"
-                  onClick={() => castToTv()}
-                  className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-sm font-semibold transition-colors cursor-pointer"
-                >
-                  <Cast className="w-4 h-4" />
-                  <span>{castingState === 'connected' ? connectedTvName : t.castNowBtn}</span>
-                </button>
+                {!nativeCasting && (
+                  <button
+                    type="button"
+                    onClick={() => castToTv()}
+                    className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    <Cast className="w-4 h-4" />
+                    <span>{castingState === 'connected' ? connectedTvName : t.castNowBtn}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={stopAll}
-                  className="inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-sm font-medium transition-colors cursor-pointer"
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-sm font-semibold transition-colors cursor-pointer"
                 >
                   <Square className="w-4 h-4" />
                   <span>{t.stopShareBtn}</span>
@@ -528,6 +643,18 @@ export function SenderView({
               </>
             )}
           </div>
+
+          {canNativeCast && window.AndroidTVBridge?.openSystemCastSettings && (
+            <button
+              type="button"
+              onClick={() => window.AndroidTVBridge?.openSystemCastSettings?.()}
+              className="w-full py-2.5 px-3 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700/70 text-xs font-medium text-slate-300 transition-colors cursor-pointer"
+            >
+              {lang === 'km'
+                ? 'ឬបើក Cast / Smart View របស់ទូរសព្ទ'
+                : 'Or open Phone Cast / Smart View'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -540,8 +667,8 @@ export function SenderView({
               <span>{t.localPreviewTitle}</span>
             </div>
             <span className="text-xs text-slate-400">
-              {castingState === 'connected'
-                ? `${t.connectedLabel} · ${connectedTvName}`
+              {nativeCasting || castingState === 'connected'
+                ? `${t.connectedLabel}${connectedTvName ? ` · ${connectedTvName}` : ''}`
                 : castingState === 'connecting'
                 ? lang === 'km'
                   ? 'កំពុងភ្ជាប់...'
@@ -563,10 +690,34 @@ export function SenderView({
               playsInline
               className={`w-full h-full object-contain ${capturing ? 'block' : 'hidden'}`}
             />
-            {!capturing && (
+            {!capturing && nativeCasting && (
+              <div className="text-center px-6 space-y-2">
+                <div className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse mx-auto" />
+                <p className="text-sm font-semibold text-white">
+                  {lang === 'km'
+                    ? 'កំពុងបញ្ចាំងអេក្រង់ទូរសព្ទផ្ទាល់'
+                    : 'Live phone screen mirroring active'}
+                </p>
+                <p className="text-xs font-mono text-cyan-300">
+                  {targetServerUrl} · {targetPin}
+                </p>
+                <p className="text-xs text-slate-400 max-w-xs mx-auto">
+                  {lang === 'km'
+                    ? 'អ្នកអាចចាកចេញទៅកម្មវិធីផ្សេងបាន ហើយចុច Stop ក្នុង Notification ពេលចង់បញ្ឈប់។'
+                    : 'You can switch to other apps — tap Stop in the notification bar anytime.'}
+                </p>
+              </div>
+            )}
+            {!capturing && !nativeCasting && (
               <div className="text-center px-6">
                 <Monitor className="w-9 h-9 text-slate-700 mx-auto mb-2.5" />
-                <p className="text-sm text-slate-400 max-w-sm">{t.localPreviewHint}</p>
+                <p className="text-sm text-slate-400 max-w-sm">
+                  {canNativeCast
+                    ? lang === 'km'
+                      ? 'បញ្ចូលអាសយដ្ឋាន Wi-Fi + PIN របស់ឧបករណ៍ទទួល រួចចុច "ភ្ជាប់ & បញ្ចាំងភ្លាម"'
+                      : 'Enter the receiver Wi-Fi address and PIN, then tap Connect & Cast'
+                    : t.localPreviewHint}
+                </p>
               </div>
             )}
           </div>

@@ -12,20 +12,23 @@ export function PWAInstallButton({ lang, onOpenInstallGuide }: PWAInstallButtonP
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  if (isInstalled) {
+  const isNativeAndroid =
+    typeof window !== 'undefined' && Boolean(window.AndroidTVBridge);
+
+  if (isInstalled || isNativeAndroid) {
     return null;
   }
 
-  const label = lang === 'km' ? 'ដំឡើង App' : 'Install App';
+  const label = lang === 'km' ? 'ដំឡើង' : 'Install';
 
   if (isInstallable) {
     return (
       <button
         type="button"
         onClick={install}
-        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
       >
-        <Download className="w-4 h-4" />
+        <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         <span>{label}</span>
       </button>
     );
@@ -37,9 +40,9 @@ export function PWAInstallButton({ lang, onOpenInstallGuide }: PWAInstallButtonP
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Download className="w-4 h-4" />
+          <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           <span>{label}</span>
         </button>
 
@@ -90,9 +93,9 @@ export function PWAInstallButton({ lang, onOpenInstallGuide }: PWAInstallButtonP
     <button
       type="button"
       onClick={onOpenInstallGuide}
-      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+      className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[#090C12] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
     >
-      <Download className="w-4 h-4" />
+      <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
       <span>{lang === 'km' ? 'យក APK' : 'Get APK'}</span>
     </button>
   );

@@ -161,6 +161,128 @@ app.get('/api/download/standalone-html', (_req, res) => {
   res.sendFile(filePath);
 });
 
+// Live MJPEG frame relay for native Android MediaProjection casting
+interface MirrorChannel {
+  active: boolean;
+  senderName: string;
+  latestFrame: Buffer | null;
+  listeners: Set<express.Response>;
+}
+
+const mirrorChannels = new Map<string, MirrorChannel>();
+
+function getOrCreateMirrorChannel(pin: string): MirrorChannel {
+  let ch = mirrorChannels.get(pin);
+  if (!ch) {
+    ch = { active: false, senderName: 'Android Phone', latestFrame: null, listeners: new Set() };
+    mirrorChannels.set(pin, ch);
+  }
+  return ch;
+}
+
+function writeMjpegFrame(res: express.Response, frame: Buffer): void {
+  res.write(
+    `--aircastframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.length}\r\n\r\n`
+  );
+  res.write(frame);
+  res.write('\r\n');
+}
+
+app.post(
+  '/api/mirror/frame',
+  express.raw({ type: 'image/jpeg', limit: '4mb' }),
+  (req, res) => {
+    const pin = normalizePin(req.query.pin);
+    if (!pin) {
+      res.status(400).json({ error: 'Invalid PIN' });
+      return;
+    }
+    const frame = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!frame || frame.length === 0) {
+      res.status(400).json({ error: 'Empty frame' });
+      return;
+    }
+
+    const senderName = String(req.query.name || 'Android Phone').trim().slice(0, 48) || 'Android Phone';
+    const channel = getOrCreateMirrorChannel(pin);
+    const wasActive = channel.active;
+    channel.active = true;
+    channel.senderName = senderName;
+    channel.latestFrame = frame;
+
+    if (!wasActive) {
+      const room = rooms.get(pin);
+      sendJson(room?.receiver || null, {
+        type: 'mirror:started',
+        pin,
+        senderName,
+        streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}`,
+      });
+    }
+
+    for (const clientRes of Array.from(channel.listeners)) {
+      try {
+        writeMjpegFrame(clientRes, frame);
+      } catch {
+        channel.listeners.delete(clientRes);
+      }
+    }
+    res.json({ ok: true });
+  }
+);
+
+app.get('/api/mirror/stream', (req, res) => {
+  const pin = normalizePin(req.query.pin);
+  if (!pin) {
+    res.status(400).json({ error: 'Invalid PIN' });
+    return;
+  }
+  const channel = getOrCreateMirrorChannel(pin);
+  res.writeHead(200, {
+    'Content-Type': 'multipart/x-mixed-replace; boundary=aircastframe',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    Pragma: 'no-cache',
+    Connection: 'keep-alive',
+    'Access-Control-Allow-Origin': '*',
+  });
+  channel.listeners.add(res);
+  if (channel.latestFrame) {
+    try {
+      writeMjpegFrame(res, channel.latestFrame);
+    } catch {
+      channel.listeners.delete(res);
+      res.end();
+      return;
+    }
+  }
+  req.on('close', () => {
+    channel.listeners.delete(res);
+  });
+});
+
+app.post('/api/mirror/stop', (req, res) => {
+  const pin = normalizePin(req.query.pin);
+  if (pin) {
+    const channel = mirrorChannels.get(pin);
+    if (channel) {
+      channel.active = false;
+      channel.latestFrame = null;
+      for (const clientRes of Array.from(channel.listeners)) {
+        try {
+          clientRes.end();
+        } catch {
+          // Ignore close error
+        }
+      }
+      channel.listeners.clear();
+      mirrorChannels.delete(pin);
+    }
+    const room = rooms.get(pin);
+    sendJson(room?.receiver || null, { type: 'mirror:stopped', pin });
+  }
+  res.json({ ok: true });
+});
+
 const server = http.createServer(app);
 
 // WebSocket signaling server for real-time local LAN WebRTC pairing

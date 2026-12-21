@@ -58,7 +58,8 @@ export function ReceiverView({
   const t = copy[lang];
   const [pin, setPin] = useState<string>(() => generatePin());
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [mode, setMode] = useState<'idle' | 'demo' | 'connected'>('idle');
+  const [mode, setMode] = useState<'idle' | 'demo' | 'connected' | 'mjpeg'>('idle');
+  const [mjpegUrl, setMjpegUrl] = useState<string>('');
   const [sourceName, setSourceName] = useState<string>('');
   const [showStats, setShowStats] = useState(false);
   const [aspectIndex, setAspectIndex] = useState(0);
@@ -252,11 +253,15 @@ export function ReceiverView({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    if (mode === 'mjpeg') {
+      fetch(`/api/mirror/stop?pin=${encodeURIComponent(pin)}`, { method: 'POST' }).catch(() => {});
+    }
+    setMjpegUrl('');
     setMode('idle');
     setSourceName('');
     setShowStats(false);
     setAnswerOutput('');
-  }, [stopDemo, stopRealStats]);
+  }, [mode, pin, stopDemo, stopRealStats]);
 
   const createPeerConnection = useCallback(
     (senderLabel: string, useWsIce: boolean) => {
@@ -317,6 +322,38 @@ export function ReceiverView({
       const name = latestSignal.name || 'Sender Device';
       onToast(
         lang === 'km' ? `${name} បានភ្ជាប់មកកាន់ TV` : `${name} joined this TV`,
+        'info'
+      );
+      return;
+    }
+
+    if (latestSignal.type === 'mirror:started') {
+      stopDemo();
+      stopRealStats();
+      const senderLabel = latestSignal.senderName || 'Android Phone';
+      const streamPath =
+        (latestSignal as SignalMessage & { streamUrl?: string }).streamUrl ||
+        `/api/mirror/stream?pin=${encodeURIComponent(pin)}`;
+      const sep = streamPath.includes('?') ? '&' : '?';
+      setMjpegUrl(`${streamPath}${sep}t=${Date.now()}`);
+      setMode('mjpeg');
+      setSourceName(senderLabel);
+      setShowStats(false);
+      onToast(
+        lang === 'km'
+          ? `កំពុងទទួលអេក្រង់ពី ${senderLabel}`
+          : `Receiving screen from ${senderLabel}`,
+        'success'
+      );
+      return;
+    }
+
+    if (latestSignal.type === 'mirror:stopped') {
+      setMjpegUrl('');
+      setMode('idle');
+      setSourceName('');
+      onToast(
+        lang === 'km' ? 'ទូរសព្ទបានបញ្ឈប់ការបញ្ចាំង' : 'Phone stopped mirroring',
         'info'
       );
       return;
@@ -616,6 +653,16 @@ export function ReceiverView({
               </div>
             )}
 
+            {/* Incoming Live Native Android Screen Mirror (MJPEG) */}
+            {mode === 'mjpeg' && mjpegUrl && (
+              <img
+                src={mjpegUrl}
+                alt={`Live screen mirror from ${sourceName}`}
+                style={{ objectFit: videoFit, transform: videoTransform }}
+                className="w-full h-full transition-transform duration-300"
+              />
+            )}
+
             {/* Incoming Live WebRTC Video */}
             <video
               ref={videoRef}
@@ -835,14 +882,14 @@ export function ReceiverView({
               <span className="flex items-center gap-1.5 font-medium text-slate-300">
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
-                    mode === 'connected'
+                    mode === 'connected' || mode === 'mjpeg'
                       ? 'bg-emerald-400'
                       : wsConnected
                       ? 'bg-cyan-400'
                       : 'bg-amber-400'
                   }`}
                 />
-                {mode === 'connected'
+                {mode === 'connected' || mode === 'mjpeg'
                   ? t.connectedLabel
                   : mode === 'demo'
                   ? t.demoLabel

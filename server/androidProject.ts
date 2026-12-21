@@ -107,7 +107,10 @@ export function generateAndroidManifest(config: AndroidProjectConfig): string {
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />${bootPermission}
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />${bootPermission}
 
     <!-- Android TV Leanback support (non-required so it also installs on TV boxes/phones) -->
     <uses-feature
@@ -143,7 +146,13 @@ export function generateAndroidManifest(config: AndroidProjectConfig): string {
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>${bootReceiver}
+        </activity>
+
+        <service
+            android:name=".ScreenCaptureService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />${bootReceiver}
 
     </application>
 </manifest>
@@ -165,11 +174,13 @@ function generateMainActivityKt(config: AndroidProjectConfig): string {
   return `package ${pkg}
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -189,7 +200,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
@@ -200,10 +214,43 @@ class MainActivity : ComponentActivity() {
     private val configuredServerUrl = "${configuredServerUrl}"
     private val defaultReceiverQuery = "${defaultReceiverQuery}"
 
+    private var pendingCastServerUrl: String = ""
+    private var pendingCastPin: String = ""
+    private var pendingCastSenderName: String = "Android Phone"
+    private var pendingCastQuality: String = "fast"
+
+    private val screenCaptureLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            if (result.resultCode == Activity.RESULT_OK && data != null) {
+                try {
+                    val intent = Intent(this, ScreenCaptureService::class.java).apply {
+                        action = ScreenCaptureService.ACTION_START
+                        putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                        putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
+                        putExtra(ScreenCaptureService.EXTRA_SERVER_URL, pendingCastServerUrl)
+                        putExtra(ScreenCaptureService.EXTRA_PIN, pendingCastPin)
+                        putExtra(ScreenCaptureService.EXTRA_SENDER_NAME, pendingCastSenderName)
+                        putExtra(ScreenCaptureService.EXTRA_QUALITY, pendingCastQuality)
+                    }
+                    ContextCompat.startForegroundService(this, intent)
+                    dispatchNativeCastState("active", "Casting screen to \$pendingCastPin")
+                } catch (e: Throwable) {
+                    dispatchNativeCastState("error", e.localizedMessage ?: "Failed to start screen capture")
+                }
+            } else {
+                dispatchNativeCastState("idle", "Screen capture permission canceled")
+            }
+        }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 ${keepAwakeFlag}
+        ScreenCaptureService.stateListener = { state, message ->
+            runOnUiThread { dispatchNativeCastState(state, message) }
+        }
+
         val server = LocalLanServer(applicationContext, 3000)
         val serverStarted = try {
             server.start()
@@ -245,7 +292,7 @@ ${keepAwakeFlag}
                     useWideViewPort = true
                     loadWithOverviewMode = true
                     setSupportZoom(false)
-                    userAgentString = userAgentString + " AirCastTVApp/1.1"
+                    userAgentString = userAgentString + " AirCastTVApp/1.2"
                 }
 
                 addJavascriptInterface(AndroidTVBridge(this@MainActivity), "AndroidTVBridge")
@@ -304,6 +351,46 @@ ${keepAwakeFlag}
         }
     }
 
+    private fun dispatchNativeCastState(state: String, message: String) {
+        val wv = webView ?: return
+        val detail = JSONObject()
+            .put("state", state)
+            .put("message", message)
+            .put("pin", ScreenCaptureService.activePin.ifEmpty { pendingCastPin })
+            .put("target", ScreenCaptureService.activeTarget.ifEmpty { pendingCastServerUrl })
+            .toString()
+        val js = "window.dispatchEvent(new CustomEvent('aircast:native-cast-state', { detail: \$detail }));"
+        try {
+            wv.evaluateJavascript(js, null)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchMediaProjectionPrompt(
+        serverUrl: String,
+        pin: String,
+        senderName: String,
+        quality: String
+    ): Boolean {
+        return try {
+            pendingCastServerUrl = serverUrl.trim()
+            pendingCastPin = pin.trim()
+            pendingCastSenderName = senderName.trim().ifEmpty { Build.MODEL ?: "Android Phone" }
+            pendingCastQuality = quality.trim().ifEmpty { "fast" }
+            val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            runOnUiThread {
+                try {
+                    screenCaptureLauncher.launch(pm.createScreenCaptureIntent())
+                } catch (e: Throwable) {
+                    dispatchNativeCastState("error", e.localizedMessage ?: "Unable to request screen capture")
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
             return super.dispatchKeyEvent(event)
@@ -354,6 +441,7 @@ ${keepAwakeFlag}
     }
 
     override fun onDestroy() {
+        ScreenCaptureService.stateListener = null
         webView?.destroy()
         webView = null
         localServer?.stop()
@@ -396,6 +484,37 @@ ${keepAwakeFlag}
         @JavascriptInterface
         fun isLocalServerRunning(): Boolean {
             return activity.localServer?.isRunning() == true
+        }
+
+        @JavascriptInterface
+        fun canNativeScreenCast(): Boolean = true
+
+        @JavascriptInterface
+        fun isNativeScreenCasting(): Boolean {
+            return ScreenCaptureService.isCapturing
+        }
+
+        @JavascriptInterface
+        fun startNativeScreenCast(
+            serverUrl: String,
+            pin: String,
+            senderName: String,
+            quality: String
+        ): Boolean {
+            return activity.launchMediaProjectionPrompt(serverUrl, pin, senderName, quality)
+        }
+
+        @JavascriptInterface
+        fun stopNativeScreenCast(): Boolean {
+            return try {
+                val stopIntent = Intent(activity, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.ACTION_STOP
+                }
+                activity.startService(stopIntent)
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
 
         @JavascriptInterface
@@ -615,10 +734,20 @@ class LocalLanServer(
         }
     }
 
+    private class MirrorChannel {
+        val lock = Object()
+        @Volatile var seq: Long = 0L
+        @Volatile var active: Boolean = false
+        @Volatile var latestFrame: ByteArray? = null
+        @Volatile var senderName: String = "Android Phone"
+        @Volatile var lastFrameAt: Long = 0L
+    }
+
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private val allClients: MutableSet<WsClient> = Collections.newSetFromMap(ConcurrentHashMap())
     private val rooms = ConcurrentHashMap<String, RoomEntry>()
+    private val mirrorChannels = ConcurrentHashMap<String, MirrorChannel>()
     private val clientMeta = ConcurrentHashMap<WsClient, ClientMeta>()
     private val executor = Executors.newCachedThreadPool(ThreadFactory { runnable ->
         Thread(runnable, "AirCast-LAN-Worker").apply { isDaemon = true }
@@ -673,6 +802,13 @@ class LocalLanServer(
         for (client in allClients) {
             client.close()
         }
+        for (channel in mirrorChannels.values) {
+            synchronized(channel.lock) {
+                channel.active = false
+                channel.lock.notifyAll()
+            }
+        }
+        mirrorChannels.clear()
         allClients.clear()
         rooms.clear()
         clientMeta.clear()
@@ -704,6 +840,7 @@ class LocalLanServer(
             val method = requestLine[0].uppercase(Locale.US)
             val fullTarget = requestLine[1]
             val rawPath = fullTarget.substringBefore("?")
+            val queryParams = parseQueryParams(fullTarget.substringAfter("?", ""))
             val headers = HashMap<String, String>()
             for (i in 1 until lines.size) {
                 val line = lines[i]
@@ -723,6 +860,25 @@ class LocalLanServer(
                     handleWebSocket(socket, input, output, wsKey)
                     return
                 }
+            }
+
+            if (rawPath == "/api/mirror/stream" && method == "GET") {
+                socket.soTimeout = 0
+                handleMirrorStream(queryParams["pin"], output)
+                socket.close()
+                return
+            }
+
+            if (rawPath == "/api/mirror/frame" && method == "POST") {
+                handleMirrorFrameUpload(queryParams["pin"], queryParams["name"], headers, input, output)
+                socket.close()
+                return
+            }
+
+            if (rawPath == "/api/mirror/stop" && (method == "POST" || method == "GET")) {
+                handleMirrorStop(queryParams["pin"], output)
+                socket.close()
+                return
             }
 
             handleHttpRequest(method, rawPath, headers, output)
@@ -1282,6 +1438,148 @@ class LocalLanServer(
         return array
     }
 
+    private fun parseQueryParams(query: String): Map<String, String> {
+        if (query.isEmpty()) return emptyMap()
+        val map = HashMap<String, String>()
+        for (pair in query.split("&")) {
+            if (pair.isEmpty()) continue
+            val idx = pair.indexOf('=')
+            val rawKey = if (idx >= 0) pair.substring(0, idx) else pair
+            val rawVal = if (idx >= 0) pair.substring(idx + 1) else ""
+            try {
+                map[URLDecoder.decode(rawKey, "UTF-8")] = URLDecoder.decode(rawVal, "UTF-8")
+            } catch (_: Exception) {
+                map[rawKey] = rawVal
+            }
+        }
+        return map
+    }
+
+    private fun handleMirrorFrameUpload(
+        rawPin: String?,
+        rawName: String?,
+        headers: Map<String, String>,
+        input: InputStream,
+        output: OutputStream
+    ) {
+        val pin = normalizePin(rawPin)
+        if (pin.isEmpty()) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true)
+            return
+        }
+        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (contentLength <= 0 || contentLength > 4 * 1024 * 1024) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid frame size"), true)
+            return
+        }
+        val frameBytes = ByteArray(contentLength)
+        if (!readExact(input, frameBytes, contentLength)) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Incomplete frame"), true)
+            return
+        }
+
+        val senderName = rawName?.trim()?.take(48)?.ifEmpty { "Android Phone" } ?: "Android Phone"
+        val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
+        val wasActive: Boolean
+        synchronized(channel.lock) {
+            wasActive = channel.active
+            channel.active = true
+            channel.senderName = senderName
+            channel.latestFrame = frameBytes
+            channel.lastFrameAt = System.currentTimeMillis()
+            channel.seq = channel.seq + 1L
+            channel.lock.notifyAll()
+        }
+
+        if (!wasActive) {
+            val room = rooms[pin]
+            room?.receiver?.sendText(
+                JSONObject()
+                    .put("type", "mirror:started")
+                    .put("pin", pin)
+                    .put("senderName", senderName)
+                    .put("streamUrl", "/api/mirror/stream?pin=\$pin")
+                    .toString()
+            )
+        }
+
+        sendJson(output, "200 OK", JSONObject().put("ok", true), true)
+    }
+
+    private fun handleMirrorStream(rawPin: String?, output: OutputStream) {
+        val pin = normalizePin(rawPin)
+        if (pin.isEmpty()) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true)
+            return
+        }
+        val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
+        val header = buildString {
+            append("HTTP/1.1 200 OK\\r\\n")
+            append("Content-Type: multipart/x-mixed-replace; boundary=aircastframe\\r\\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\\r\\n")
+            append("Pragma: no-cache\\r\\n")
+            append("Connection: close\\r\\n")
+            append("Access-Control-Allow-Origin: *\\r\\n")
+            append("\\r\\n")
+        }
+        try {
+            output.write(header.toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+
+            var lastSeq = -1L
+            while (running.get()) {
+                var frame: ByteArray? = null
+                synchronized(channel.lock) {
+                    if (channel.seq == lastSeq) {
+                        try {
+                            channel.lock.wait(4000L)
+                        } catch (_: InterruptedException) {
+                            return
+                        }
+                    }
+                    if (!channel.active && lastSeq >= 0L) {
+                        return
+                    }
+                    if (channel.seq != lastSeq) {
+                        lastSeq = channel.seq
+                        frame = channel.latestFrame
+                    }
+                }
+                val bytes = frame
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val partHeader = "--aircastframe\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: \${bytes.size}\\r\\n\\r\\n"
+                    output.write(partHeader.toByteArray(Charsets.ISO_8859_1))
+                    output.write(bytes)
+                    output.write("\\r\\n".toByteArray(Charsets.ISO_8859_1))
+                    output.flush()
+                }
+            }
+        } catch (_: IOException) {
+        }
+    }
+
+    private fun handleMirrorStop(rawPin: String?, output: OutputStream) {
+        val pin = normalizePin(rawPin)
+        if (pin.isNotEmpty()) {
+            val channel = mirrorChannels.remove(pin)
+            if (channel != null) {
+                synchronized(channel.lock) {
+                    channel.active = false
+                    channel.latestFrame = null
+                    channel.lock.notifyAll()
+                }
+            }
+            val room = rooms[pin]
+            room?.receiver?.sendText(
+                JSONObject()
+                    .put("type", "mirror:stopped")
+                    .put("pin", pin)
+                    .toString()
+            )
+        }
+        sendJson(output, "200 OK", JSONObject().put("ok", true), true)
+    }
+
     private fun normalizePin(raw: Any?): String {
         val digits = (raw?.toString() ?: "").filter { it.isDigit() }.take(6)
         if (digits.length != 6) return ""
@@ -1292,6 +1590,486 @@ class LocalLanServer(
         if (!obj.has(key) || obj.isNull(key)) return fallback
         val value = obj.optString(key, "").trim()
         return if (value.isEmpty()) fallback else value
+    }
+}
+`;
+}
+
+function generateScreenCaptureServiceKt(config: AndroidProjectConfig): string {
+  const pkg = config.packageId;
+  return `package ${pkg}
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Native Android MediaProjection foreground service.
+ * Captures the real device screen (even when backgrounded) and streams low-latency
+ * JPEG frames directly to the target receiver's local Wi-Fi server.
+ */
+class ScreenCaptureService : Service() {
+
+    companion object {
+        const val ACTION_START = "${pkg}.action.START_CAPTURE"
+        const val ACTION_STOP = "${pkg}.action.STOP_CAPTURE"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_SERVER_URL = "server_url"
+        const val EXTRA_PIN = "pin"
+        const val EXTRA_SENDER_NAME = "sender_name"
+        const val EXTRA_QUALITY = "quality"
+
+        private const val CHANNEL_ID = "aircast_screen_mirror"
+        private const val NOTIFICATION_ID = 3007
+
+        @Volatile
+        var isCapturing: Boolean = false
+
+        @Volatile
+        var activePin: String = ""
+
+        @Volatile
+        var activeTarget: String = ""
+
+        @Volatile
+        var stateListener: ((String, String) -> Unit)? = null
+    }
+
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+    private var senderThread: Thread? = null
+
+    private val running = AtomicBoolean(false)
+    private val latestFrame = AtomicReference<ByteArray?>(null)
+    private val frameLock = Object()
+
+    private var targetServerUrl: String = ""
+    private var targetPin: String = ""
+    private var senderName: String = "Android Phone"
+    private var maxEdgePx: Int = 720
+    private var jpegQuality: Int = 60
+    private var minFrameIntervalMs: Long = 55L
+    private var lastFrameCapturedAt: Long = 0L
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            stopCaptureInternal(notifyServer = true, message = "Screen sharing stopped")
+            stopSelf()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopCaptureInternal(notifyServer = true, message = "Screen sharing stopped")
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                val rawUrl = intent.getStringExtra(EXTRA_SERVER_URL).orEmpty()
+                val rawPin = intent.getStringExtra(EXTRA_PIN).orEmpty()
+                val rawName = intent.getStringExtra(EXTRA_SENDER_NAME).orEmpty()
+                val rawQuality = intent.getStringExtra(EXTRA_QUALITY).orEmpty()
+
+                if (resultCode != Activity.RESULT_OK || resultData == null) {
+                    stateListener?.invoke("error", "Screen capture permission denied")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+
+                startForegroundSafe(rawPin)
+                configureQuality(rawQuality)
+                targetServerUrl = normalizeServerUrl(rawUrl)
+                targetPin = normalizePin(rawPin)
+                senderName = rawName.trim().ifEmpty { Build.MODEL ?: "Android Phone" }
+
+                if (targetServerUrl.isEmpty() || targetPin.isEmpty()) {
+                    stateListener?.invoke("error", "Enter a valid receiver address and 6-digit PIN")
+                    stopCaptureInternal(notifyServer = false, message = "Invalid target")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+
+                startCaptureInternal(resultCode, resultData)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startForegroundSafe(pin: String) {
+        createNotificationChannel()
+        val notification = buildNotification(pin)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Screen Mirroring",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Active AirCast screen sharing session"
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(pin: String): Notification {
+        val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+        val stopPendingIntent = PendingIntent.getService(this, 1, stopIntent, flags)
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val openPendingIntent = PendingIntent.getActivity(this, 2, openIntent, flags)
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("AirCast Mirroring Active")
+            .setContentText(if (pin.isNotBlank()) "Casting screen to PIN \$pin" else "Casting screen over Wi-Fi")
+            .setOngoing(true)
+            .setContentIntent(openPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPendingIntent)
+            .build()
+    }
+
+    private fun configureQuality(preset: String) {
+        when (preset) {
+            "hd" -> {
+                maxEdgePx = 1080
+                jpegQuality = 68
+                minFrameIntervalMs = 66L
+            }
+            "saver" -> {
+                maxEdgePx = 480
+                jpegQuality = 50
+                minFrameIntervalMs = 85L
+            }
+            else -> {
+                maxEdgePx = 720
+                jpegQuality = 60
+                minFrameIntervalMs = 55L
+            }
+        }
+    }
+
+    private fun startCaptureInternal(resultCode: Int, resultData: Intent) {
+        stopCaptureInternal(notifyServer = false, message = "")
+        try {
+            val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val projection = pm.getMediaProjection(resultCode, resultData)
+            if (projection == null) {
+                stateListener?.invoke("error", "Unable to acquire MediaProjection")
+                stopSelf()
+                return
+            }
+            mediaProjection = projection
+
+            val thread = HandlerThread("AirCast-Capture").apply { start() }
+            captureThread = thread
+            val handler = Handler(thread.looper)
+            captureHandler = handler
+
+            // Required before createVirtualDisplay on Android 14+
+            projection.registerCallback(projectionCallback, handler)
+
+            val metrics = DisplayMetrics()
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            val srcW = metrics.widthPixels.coerceAtLeast(320)
+            val srcH = metrics.heightPixels.coerceAtLeast(320)
+            val scale = maxEdgePx.toFloat() / max(srcW, srcH).toFloat()
+            val capW = if (scale < 1f) ((srcW * scale).roundToInt() and 1.inv()).coerceAtLeast(160) else (srcW and 1.inv())
+            val capH = if (scale < 1f) ((srcH * scale).roundToInt() and 1.inv()).coerceAtLeast(160) else (srcH and 1.inv())
+            val dpi = metrics.densityDpi.coerceAtLeast(160)
+
+            val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            reader.setOnImageAvailableListener({ r ->
+                val image = try {
+                    r.acquireLatestImage()
+                } catch (_: Throwable) {
+                    null
+                } ?: return@setOnImageAvailableListener
+
+                try {
+                    val now = System.currentTimeMillis()
+                    if (now - lastFrameCapturedAt < minFrameIntervalMs) {
+                        return@setOnImageAvailableListener
+                    }
+                    lastFrameCapturedAt = now
+
+                    val plane = image.planes[0]
+                    val buffer = plane.buffer
+                    val pixelStride = plane.pixelStride
+                    val rowStride = plane.rowStride
+                    val rowPadding = rowStride - pixelStride * image.width
+                    val paddedWidth = image.width + (rowPadding / pixelStride)
+
+                    val rawBitmap = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+                    rawBitmap.copyPixelsFromBuffer(buffer)
+                    val cropped = if (rowPadding > 0) {
+                        val b = Bitmap.createBitmap(rawBitmap, 0, 0, image.width, image.height)
+                        rawBitmap.recycle()
+                        b
+                    } else {
+                        rawBitmap
+                    }
+
+                    val out = ByteArrayOutputStream(32 * 1024)
+                    cropped.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+                    cropped.recycle()
+
+                    latestFrame.set(out.toByteArray())
+                    synchronized(frameLock) {
+                        frameLock.notifyAll()
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    try {
+                        image.close()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }, handler)
+
+            virtualDisplay = projection.createVirtualDisplay(
+                "AirCastMirror",
+                capW,
+                capH,
+                dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler
+            )
+
+            running.set(true)
+            isCapturing = true
+            activePin = targetPin
+            activeTarget = targetServerUrl
+            stateListener?.invoke("active", "Casting screen to \$targetPin")
+
+            senderThread = Thread({ uploadLoop() }, "AirCast-FrameSender").apply {
+                isDaemon = true
+                start()
+            }
+        } catch (e: Throwable) {
+            stateListener?.invoke("error", e.localizedMessage ?: "Screen capture failed to start")
+            stopCaptureInternal(notifyServer = false, message = "")
+            stopSelf()
+        }
+    }
+
+    private fun uploadLoop() {
+        val encodedPin = URLEncoder.encode(targetPin, "UTF-8")
+        val encodedName = URLEncoder.encode(senderName, "UTF-8")
+        val endpoint = "\$targetServerUrl/api/mirror/frame?pin=\$encodedPin&name=\$encodedName"
+        var consecutiveFailures = 0
+
+        while (running.get()) {
+            var frame = latestFrame.getAndSet(null)
+            if (frame == null) {
+                synchronized(frameLock) {
+                    if (running.get() && latestFrame.get() == null) {
+                        try {
+                            frameLock.wait(500L)
+                        } catch (_: InterruptedException) {
+                            return
+                        }
+                    }
+                }
+                frame = latestFrame.getAndSet(null)
+                if (frame == null) continue
+            }
+
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 2500
+                    readTimeout = 2500
+                    setRequestProperty("Content-Type", "image/jpeg")
+                    setFixedLengthStreamingMode(frame.size)
+                }
+                conn.outputStream.use { os ->
+                    os.write(frame)
+                    os.flush()
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    consecutiveFailures = 0
+                } else {
+                    consecutiveFailures++
+                }
+            } catch (_: Throwable) {
+                consecutiveFailures++
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
+
+            if (consecutiveFailures >= 12) {
+                stateListener?.invoke("error", "Lost connection to receiver \$targetServerUrl")
+                stopCaptureInternal(notifyServer = false, message = "")
+                stopSelf()
+                return
+            }
+        }
+    }
+
+    private fun stopCaptureInternal(notifyServer: Boolean, message: String) {
+        val wasRunning = running.getAndSet(false)
+        synchronized(frameLock) {
+            latestFrame.set(null)
+            frameLock.notifyAll()
+        }
+        try {
+            virtualDisplay?.release()
+        } catch (_: Throwable) {
+        }
+        virtualDisplay = null
+
+        try {
+            imageReader?.close()
+        } catch (_: Throwable) {
+        }
+        imageReader = null
+
+        val proj = mediaProjection
+        mediaProjection = null
+        if (proj != null) {
+            try {
+                proj.unregisterCallback(projectionCallback)
+            } catch (_: Throwable) {
+            }
+            try {
+                proj.stop()
+            } catch (_: Throwable) {
+            }
+        }
+
+        try {
+            captureThread?.quitSafely()
+        } catch (_: Throwable) {
+        }
+        captureThread = null
+        captureHandler = null
+        senderThread = null
+
+        val stopUrl = targetServerUrl
+        val stopPin = targetPin
+        isCapturing = false
+        activePin = ""
+        activeTarget = ""
+
+        if (notifyServer && stopUrl.isNotEmpty() && stopPin.isNotEmpty()) {
+            Thread({
+                var conn: HttpURLConnection? = null
+                try {
+                    val encPin = URLEncoder.encode(stopPin, "UTF-8")
+                    conn = (URL("\$stopUrl/api/mirror/stop?pin=\$encPin").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 2000
+                        readTimeout = 2000
+                    }
+                    conn.responseCode
+                } catch (_: Throwable) {
+                } finally {
+                    try {
+                        conn?.disconnect()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }, "AirCast-StopNotify").apply {
+                isDaemon = true
+                start()
+            }
+        }
+
+        if (wasRunning && message.isNotEmpty()) {
+            stateListener?.invoke("idle", message)
+        }
+    }
+
+    override fun onDestroy() {
+        stopCaptureInternal(notifyServer = true, message = "Screen sharing stopped")
+        super.onDestroy()
+    }
+
+    private fun normalizeServerUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "http://\$trimmed"
+        }
+    }
+
+    private fun normalizePin(raw: String): String {
+        val digits = raw.filter { it.isDigit() }.take(6)
+        if (digits.length != 6) return ""
+        return "\${digits.substring(0, 3)}-\${digits.substring(3, 6)}"
     }
 }
 `;
@@ -1561,6 +2339,7 @@ dependencies {
   zip.file('app/src/main/AndroidManifest.xml', generateAndroidManifest(config));
   zip.file(`app/src/main/java/${pkgPath}/MainActivity.kt`, generateMainActivityKt(config));
   zip.file(`app/src/main/java/${pkgPath}/LocalLanServer.kt`, generateLocalLanServerKt(config));
+  zip.file(`app/src/main/java/${pkgPath}/ScreenCaptureService.kt`, generateScreenCaptureServiceKt(config));
   if (config.autoStartOnBoot) {
     zip.file(`app/src/main/java/${pkgPath}/BootReceiver.kt`, generateBootReceiverKt(config));
   }

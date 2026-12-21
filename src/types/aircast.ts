@@ -56,6 +56,15 @@ declare global {
       getLocalIpAddress: () => string;
       getLocalServerPort?: () => number;
       isLocalServerRunning?: () => boolean;
+      canNativeScreenCast?: () => boolean;
+      isNativeScreenCasting?: () => boolean;
+      startNativeScreenCast?: (
+        serverUrl: string,
+        pin: string,
+        senderName: string,
+        quality: string
+      ) => boolean;
+      stopNativeScreenCast?: () => boolean;
       setKeepScreenOn: (enabled: boolean) => void;
       openSystemCastSettings?: () => boolean;
     };
