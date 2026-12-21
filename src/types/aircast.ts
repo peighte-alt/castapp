@@ -54,6 +54,8 @@ declare global {
       isAndroidTV: () => boolean;
       getDeviceName: () => string;
       getLocalIpAddress: () => string;
+      getLocalServerPort?: () => number;
+      isLocalServerRunning?: () => boolean;
       setKeepScreenOn: (enabled: boolean) => void;
       openSystemCastSettings?: () => boolean;
     };

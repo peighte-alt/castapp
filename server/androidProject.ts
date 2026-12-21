@@ -152,10 +152,11 @@ export function generateAndroidManifest(config: AndroidProjectConfig): string {
 
 function generateMainActivityKt(config: AndroidProjectConfig): string {
   const pkg = config.packageId;
-  const startUrl =
+  const configuredServerUrl =
     config.launchMode === 'lan_server' && config.serverUrl
       ? escapeKotlinString(config.serverUrl)
-      : `https://appassets.androidplatform.net/assets/www/index.html${config.defaultReceiverMode ? '?mode=receiver&tv=1' : ''}`;
+      : '';
+  const defaultReceiverQuery = config.defaultReceiverMode ? '?mode=receiver&tv=1' : '';
 
   const keepAwakeFlag = config.keepScreenOn
     ? '        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n'
@@ -169,11 +170,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.format.Formatter
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -191,20 +190,38 @@ import android.webkit.WebViewClient
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.webkit.WebViewAssetLoader
-import java.net.Inet4Address
-import java.net.NetworkInterface
 
 class MainActivity : ComponentActivity() {
 
     private var webView: WebView? = null
+    private var localServer: LocalLanServer? = null
     private val assetHost = "appassets.androidplatform.net"
-    private val embeddedFallbackUrl = "https://appassets.androidplatform.net/assets/www/index.html"
-    private val primaryStartUrl = "${startUrl}"
+    private val embeddedFallbackUrl = "https://appassets.androidplatform.net/assets/www/index.html${defaultReceiverQuery}"
+    private val configuredServerUrl = "${configuredServerUrl}"
+    private val defaultReceiverQuery = "${defaultReceiverQuery}"
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 ${keepAwakeFlag}
+        val server = LocalLanServer(applicationContext, 3000)
+        val serverStarted = try {
+            server.start()
+        } catch (_: Throwable) {
+            false
+        }
+        if (serverStarted) {
+            localServer = server
+        }
+
+        val primaryStartUrl = if (configuredServerUrl.isNotEmpty()) {
+            configuredServerUrl
+        } else if (serverStarted) {
+            "http://127.0.0.1:\${server.port}/\$defaultReceiverQuery"
+        } else {
+            embeddedFallbackUrl
+        }
+
         try {
             val assetLoader = WebViewAssetLoader.Builder()
                 .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -228,7 +245,7 @@ ${keepAwakeFlag}
                     useWideViewPort = true
                     loadWithOverviewMode = true
                     setSupportZoom(false)
-                    userAgentString = userAgentString + " AirCastTVApp/1.0"
+                    userAgentString = userAgentString + " AirCastTVApp/1.1"
                 }
 
                 addJavascriptInterface(AndroidTVBridge(this@MainActivity), "AndroidTVBridge")
@@ -339,6 +356,8 @@ ${keepAwakeFlag}
     override fun onDestroy() {
         webView?.destroy()
         webView = null
+        localServer?.stop()
+        localServer = null
         super.onDestroy()
     }
 
@@ -366,37 +385,17 @@ ${keepAwakeFlag}
 
         @JavascriptInterface
         fun getLocalIpAddress(): String {
-            try {
-                val interfaces = NetworkInterface.getNetworkInterfaces()
-                var fallbackIp = ""
-                while (interfaces.hasMoreElements()) {
-                    val iface = interfaces.nextElement()
-                    if (!iface.isUp || iface.isLoopback) continue
-                    val addrs = iface.inetAddresses
-                    while (addrs.hasMoreElements()) {
-                        val addr = addrs.nextElement()
-                        if (!addr.isLoopbackAddress && addr is Inet4Address) {
-                            val ip = addr.hostAddress ?: continue
-                            if (ip.startsWith("192.168.") || ip.startsWith("10.")) {
-                                return ip
-                            }
-                            if (fallbackIp.isEmpty() && !ip.startsWith("169.254.")) {
-                                fallbackIp = ip
-                            }
-                        }
-                    }
-                }
-                if (fallbackIp.isNotEmpty()) return fallbackIp
-            } catch (_: Exception) {
-            }
-            return try {
-                @Suppress("DEPRECATION")
-                val wm = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                @Suppress("DEPRECATION")
-                Formatter.formatIpAddress(wm.connectionInfo.ipAddress)
-            } catch (_: Exception) {
-                ""
-            }
+            return LocalLanServer.getLocalLanIps(activity.applicationContext).firstOrNull().orEmpty()
+        }
+
+        @JavascriptInterface
+        fun getLocalServerPort(): Int {
+            return activity.localServer?.port ?: 0
+        }
+
+        @JavascriptInterface
+        fun isLocalServerRunning(): Boolean {
+            return activity.localServer?.isRunning() == true
         }
 
         @JavascriptInterface
@@ -430,6 +429,869 @@ ${keepAwakeFlag}
                 }
             }
         }
+    }
+}
+`;
+}
+
+function generateLocalLanServerKt(config: AndroidProjectConfig): string {
+  const pkg = config.packageId;
+  return `package ${pkg}
+
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.text.format.Formatter
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Zero-dependency embedded HTTP + RFC 6455 WebSocket signaling server.
+ * Allows any device on the same Wi-Fi/hotspot to scan the receiver QR code,
+ * load the AirCast web app directly from this device, and pair via PIN/WebRTC.
+ */
+class LocalLanServer(
+    private val context: Context,
+    private val preferredPort: Int = 3000
+) {
+    companion object {
+        private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        private const val MAX_HEADER_BYTES = 32 * 1024
+        private const val MAX_WS_PAYLOAD_BYTES = 1024 * 1024
+
+        fun getLocalLanIps(context: Context): List<String> {
+            val found = LinkedHashSet<String>()
+            try {
+                val interfaces = NetworkInterface.getNetworkInterfaces()
+                if (interfaces != null) {
+                    while (interfaces.hasMoreElements()) {
+                        val iface = interfaces.nextElement()
+                        if (!iface.isUp || iface.isLoopback) continue
+                        val addrs = iface.inetAddresses
+                        while (addrs.hasMoreElements()) {
+                            val addr = addrs.nextElement()
+                            if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                                val ip = addr.hostAddress ?: continue
+                                if (ip != "0.0.0.0" && !ip.startsWith("127.")) {
+                                    found.add(ip)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            if (found.isEmpty()) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    @Suppress("DEPRECATION")
+                    val ipInt = wm?.connectionInfo?.ipAddress ?: 0
+                    if (ipInt != 0) {
+                        @Suppress("DEPRECATION")
+                        val formatted = Formatter.formatIpAddress(ipInt)
+                        if (formatted.isNotEmpty() && formatted != "0.0.0.0" && !formatted.startsWith("127.")) {
+                            found.add(formatted)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            return found.sortedBy { ip ->
+                when {
+                    ip.startsWith("192.168.") -> 0
+                    ip.startsWith("10.") -> 1
+                    isPrivate172(ip) -> 2
+                    ip.startsWith("169.254.") -> 9
+                    else -> 5
+                }
+            }
+        }
+
+        private fun isPrivate172(ip: String): Boolean {
+            if (!ip.startsWith("172.")) return false
+            val secondOctet = ip.split(".").getOrNull(1)?.toIntOrNull() ?: return false
+            return secondOctet in 16..31
+        }
+    }
+
+    private data class ClientMeta(val pin: String, val role: String)
+
+    private class RoomEntry(
+        val pin: String,
+        val name: String,
+        val receiver: WsClient,
+        @Volatile var sender: WsClient?,
+        val createdAt: Long,
+        val deviceType: String
+    )
+
+    private class WsClient(
+        val socket: Socket,
+        private val output: OutputStream
+    ) {
+        private val sendLock = Any()
+
+        @Volatile
+        var closed: Boolean = false
+
+        fun sendText(text: String): Boolean {
+            return sendFrame(0x1, text.toByteArray(Charsets.UTF_8))
+        }
+
+        fun sendPong(payload: ByteArray): Boolean {
+            return sendFrame(0xA, payload)
+        }
+
+        fun sendClose() {
+            sendFrame(0x8, ByteArray(0))
+            close()
+        }
+
+        private fun sendFrame(opcode: Int, payload: ByteArray): Boolean {
+            if (closed) return false
+            return try {
+                val frame = ByteArrayOutputStream(payload.size + 10)
+                frame.write(0x80 or (opcode and 0x0F))
+                val len = payload.size
+                when {
+                    len <= 125 -> frame.write(len)
+                    len <= 65535 -> {
+                        frame.write(126)
+                        frame.write((len shr 8) and 0xFF)
+                        frame.write(len and 0xFF)
+                    }
+                    else -> {
+                        frame.write(127)
+                        val lenLong = len.toLong()
+                        for (shift in 56 downTo 0 step 8) {
+                            frame.write(((lenLong ushr shift) and 0xFFL).toInt())
+                        }
+                    }
+                }
+                if (payload.isNotEmpty()) {
+                    frame.write(payload)
+                }
+                val bytes = frame.toByteArray()
+                synchronized(sendLock) {
+                    if (closed) return false
+                    output.write(bytes)
+                    output.flush()
+                }
+                true
+            } catch (_: IOException) {
+                close()
+                false
+            }
+        }
+
+        fun close() {
+            closed = true
+            try {
+                socket.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
+
+    private val running = AtomicBoolean(false)
+    private var serverSocket: ServerSocket? = null
+    private val allClients: MutableSet<WsClient> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val rooms = ConcurrentHashMap<String, RoomEntry>()
+    private val clientMeta = ConcurrentHashMap<WsClient, ClientMeta>()
+    private val executor = Executors.newCachedThreadPool(ThreadFactory { runnable ->
+        Thread(runnable, "AirCast-LAN-Worker").apply { isDaemon = true }
+    })
+
+    @Volatile
+    var port: Int = preferredPort
+        private set
+
+    fun isRunning(): Boolean = running.get()
+
+    fun start(): Boolean {
+        if (running.get()) return true
+        val candidatePorts = listOf(preferredPort, 3001, 8080, 8888, 0)
+        var boundSocket: ServerSocket? = null
+        for (candidate in candidatePorts) {
+            try {
+                val ss = ServerSocket()
+                ss.reuseAddress = true
+                ss.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), candidate), 50)
+                boundSocket = ss
+                break
+            } catch (_: IOException) {
+            }
+        }
+        val ss = boundSocket ?: return false
+        serverSocket = ss
+        port = ss.localPort
+        running.set(true)
+
+        val acceptThread = Thread({
+            while (running.get()) {
+                try {
+                    val socket = ss.accept()
+                    executor.execute { handleConnection(socket) }
+                } catch (_: IOException) {
+                    if (!running.get()) break
+                }
+            }
+        }, "AirCast-LAN-Accept").apply { isDaemon = true }
+        acceptThread.start()
+        return true
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        try {
+            serverSocket?.close()
+        } catch (_: IOException) {
+        }
+        serverSocket = null
+        for (client in allClients) {
+            client.close()
+        }
+        allClients.clear()
+        rooms.clear()
+        clientMeta.clear()
+        executor.shutdownNow()
+    }
+
+    private fun handleConnection(socket: Socket) {
+        try {
+            socket.tcpNoDelay = true
+            socket.soTimeout = 15000
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = socket.getOutputStream()
+
+            val headerText = readHttpHeaders(input) ?: run {
+                socket.close()
+                return
+            }
+
+            val lines = headerText.split("\\r\\n")
+            val requestLine = lines.firstOrNull()?.split(" ") ?: run {
+                socket.close()
+                return
+            }
+            if (requestLine.size < 2) {
+                socket.close()
+                return
+            }
+
+            val method = requestLine[0].uppercase(Locale.US)
+            val fullTarget = requestLine[1]
+            val rawPath = fullTarget.substringBefore("?")
+            val headers = HashMap<String, String>()
+            for (i in 1 until lines.size) {
+                val line = lines[i]
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase(Locale.US)
+                    val value = line.substring(colon + 1).trim()
+                    headers[key] = value
+                }
+            }
+
+            val upgrade = headers["upgrade"]?.lowercase(Locale.US)
+            if (rawPath == "/ws" && upgrade == "websocket") {
+                val wsKey = headers["sec-websocket-key"]
+                if (!wsKey.isNullOrBlank()) {
+                    socket.soTimeout = 0
+                    handleWebSocket(socket, input, output, wsKey)
+                    return
+                }
+            }
+
+            handleHttpRequest(method, rawPath, headers, output)
+            socket.close()
+        } catch (_: Throwable) {
+            try {
+                socket.close()
+            } catch (_: IOException) {
+            }
+        }
+    }
+
+    private fun readHttpHeaders(input: InputStream): String? {
+        val buffer = ByteArrayOutputStream(1024)
+        var state = 0
+        while (buffer.size() < MAX_HEADER_BYTES) {
+            val b = input.read()
+            if (b < 0) return null
+            buffer.write(b)
+            state = when {
+                state == 0 && b == '\\r'.code -> 1
+                state == 1 && b == '\\n'.code -> 2
+                state == 2 && b == '\\r'.code -> 3
+                state == 3 && b == '\\n'.code -> return buffer.toString("ISO-8859-1")
+                b == '\\r'.code -> 1
+                else -> 0
+            }
+        }
+        return null
+    }
+
+    private fun handleHttpRequest(
+        method: String,
+        rawPath: String,
+        headers: Map<String, String>,
+        output: OutputStream
+    ) {
+        if (method == "OPTIONS") {
+            sendHttpResponse(output, "204 No Content", "text/plain", ByteArray(0), includeBody = false, cors = true)
+            return
+        }
+
+        if (method != "GET" && method != "HEAD") {
+            sendJson(output, "405 Method Not Allowed", JSONObject().put("error", "Method not allowed"), method == "GET")
+            return
+        }
+
+        val includeBody = method == "GET"
+        when (rawPath) {
+            "/api/health" -> {
+                val json = JSONObject()
+                    .put("ok", true)
+                    .put("activeRooms", rooms.size)
+                    .put("port", port)
+                sendJson(output, "200 OK", json, includeBody)
+                return
+            }
+
+            "/api/network-info" -> {
+                val ips = getLocalLanIps(context)
+                val hostHeader = headers["host"] ?: "127.0.0.1:\$port"
+                val primaryOrigin = if (ips.isNotEmpty()) "http://\${ips[0]}:\$port" else "http://\$hostHeader"
+                val json = JSONObject()
+                    .put("port", port)
+                    .put("ips", JSONArray(ips))
+                    .put("primaryOrigin", primaryOrigin)
+                    .put("requestOrigin", "http://\$hostHeader")
+                    .put("activeReceivers", rooms.size)
+                sendJson(output, "200 OK", json, includeBody)
+                return
+            }
+
+            "/api/rooms" -> {
+                val json = JSONObject().put("rooms", buildRoomsJsonArray())
+                sendJson(output, "200 OK", json, includeBody)
+                return
+            }
+        }
+
+        val decodedPath = try {
+            URLDecoder.decode(rawPath, "UTF-8")
+        } catch (_: Exception) {
+            rawPath
+        }
+
+        var relPath = decodedPath.trimStart('/')
+        if (relPath.isEmpty()) {
+            relPath = "index.html"
+        }
+
+        // Prevent path traversal outside assets/www
+        if (relPath.contains("..") || relPath.contains("\\\\") || relPath.contains('\\u0000')) {
+            sendHttpResponse(output, "403 Forbidden", "text/plain; charset=utf-8", "Forbidden".toByteArray(Charsets.UTF_8), includeBody)
+            return
+        }
+
+        if (relPath == "favicon.ico") {
+            val faviconBytes = readAssetBytes("www/favicon.ico") ?: readAssetBytes("www/icon.svg")
+            if (faviconBytes != null) {
+                val mime = if (readAssetBytes("www/favicon.ico") != null) "image/x-icon" else "image/svg+xml"
+                sendHttpResponse(output, "200 OK", mime, faviconBytes, includeBody)
+            } else {
+                sendHttpResponse(output, "204 No Content", "text/plain", ByteArray(0), includeBody = false)
+            }
+            return
+        }
+
+        var assetPath = relPath
+        var bytes = readAssetBytes("www/\$assetPath")
+        if (bytes == null && !relPath.startsWith("api/") && !hasFileExtension(relPath)) {
+            assetPath = "index.html"
+            bytes = readAssetBytes("www/index.html")
+        }
+
+        if (bytes == null) {
+            sendHttpResponse(output, "404 Not Found", "text/plain; charset=utf-8", "Not Found".toByteArray(Charsets.UTF_8), includeBody)
+            return
+        }
+
+        val contentType = guessContentType(assetPath)
+        val cacheControl = if (assetPath == "index.html" || assetPath.endsWith(".js") || assetPath.endsWith(".css")) {
+            "no-cache"
+        } else {
+            "public, max-age=3600"
+        }
+        sendHttpResponse(output, "200 OK", contentType, bytes, includeBody, cacheControl = cacheControl)
+    }
+
+    private fun readAssetBytes(fullAssetPath: String): ByteArray? {
+        return try {
+            context.assets.open(fullAssetPath).use { it.readBytes() }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    private fun hasFileExtension(path: String): Boolean {
+        val lastSegment = path.substringAfterLast('/')
+        return lastSegment.contains('.')
+    }
+
+    private fun guessContentType(path: String): String {
+        val lower = path.lowercase(Locale.US)
+        return when {
+            lower.endsWith(".html") -> "text/html; charset=utf-8"
+            lower.endsWith(".js") || lower.endsWith(".mjs") -> "application/javascript; charset=utf-8"
+            lower.endsWith(".css") -> "text/css; charset=utf-8"
+            lower.endsWith(".json") -> "application/json; charset=utf-8"
+            lower.endsWith(".webmanifest") -> "application/manifest+json; charset=utf-8"
+            lower.endsWith(".svg") -> "image/svg+xml"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".ico") -> "image/x-icon"
+            lower.endsWith(".woff2") -> "font/woff2"
+            lower.endsWith(".woff") -> "font/woff"
+            lower.endsWith(".wasm") -> "application/wasm"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun sendJson(output: OutputStream, status: String, json: JSONObject, includeBody: Boolean) {
+        sendHttpResponse(
+            output,
+            status,
+            "application/json; charset=utf-8",
+            json.toString().toByteArray(Charsets.UTF_8),
+            includeBody,
+            cors = true,
+            cacheControl = "no-store"
+        )
+    }
+
+    private fun sendHttpResponse(
+        output: OutputStream,
+        status: String,
+        contentType: String,
+        body: ByteArray,
+        includeBody: Boolean,
+        cors: Boolean = false,
+        cacheControl: String = "no-cache"
+    ) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(status).append("\\r\\n")
+        sb.append("Content-Type: ").append(contentType).append("\\r\\n")
+        sb.append("Content-Length: ").append(body.size).append("\\r\\n")
+        sb.append("Cache-Control: ").append(cacheControl).append("\\r\\n")
+        sb.append("Connection: close\\r\\n")
+        if (cors) {
+            sb.append("Access-Control-Allow-Origin: *\\r\\n")
+            sb.append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\\r\\n")
+            sb.append("Access-Control-Allow-Headers: Content-Type\\r\\n")
+        }
+        sb.append("\\r\\n")
+        output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+        if (includeBody && body.isNotEmpty()) {
+            output.write(body)
+        }
+        output.flush()
+    }
+
+    private fun handleWebSocket(
+        socket: Socket,
+        input: InputStream,
+        output: OutputStream,
+        wsKey: String
+    ) {
+        val md = MessageDigest.getInstance("SHA-1")
+        val digest = md.digest((wsKey.trim() + WS_MAGIC_GUID).toByteArray(Charsets.UTF_8))
+        val accept = Base64.encodeToString(digest, Base64.NO_WRAP)
+        val handshake = buildString {
+            append("HTTP/1.1 101 Switching Protocols\\r\\n")
+            append("Upgrade: websocket\\r\\n")
+            append("Connection: Upgrade\\r\\n")
+            append("Sec-WebSocket-Accept: ").append(accept).append("\\r\\n")
+            append("\\r\\n")
+        }
+        output.write(handshake.toByteArray(Charsets.ISO_8859_1))
+        output.flush()
+
+        val client = WsClient(socket, output)
+        allClients.add(client)
+
+        try {
+            // Send active rooms list immediately upon connecting
+            client.sendText(
+                JSONObject()
+                    .put("type", "rooms:list")
+                    .put("rooms", buildRoomsJsonArray())
+                    .toString()
+            )
+
+            val fragmentBuffer = ByteArrayOutputStream()
+            var inTextMessage = false
+
+            while (running.get() && !client.closed) {
+                val b0 = input.read()
+                if (b0 < 0) break
+                val b1 = input.read()
+                if (b1 < 0) break
+
+                val fin = (b0 and 0x80) != 0
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var payloadLen = (b1 and 0x7F).toLong()
+
+                when (payloadLen) {
+                    126L -> {
+                        val ext = ByteArray(2)
+                        if (!readExact(input, ext, 2)) return
+                        payloadLen = (((ext[0].toInt() and 0xFF) shl 8) or (ext[1].toInt() and 0xFF)).toLong()
+                    }
+                    127L -> {
+                        val ext = ByteArray(8)
+                        if (!readExact(input, ext, 8)) return
+                        var len = 0L
+                        for (i in 0 until 8) {
+                            len = (len shl 8) or (ext[i].toLong() and 0xFFL)
+                        }
+                        payloadLen = len
+                    }
+                }
+
+                if (payloadLen < 0L || payloadLen > MAX_WS_PAYLOAD_BYTES.toLong()) {
+                    client.sendClose()
+                    return
+                }
+
+                val mask = if (masked) {
+                    val m = ByteArray(4)
+                    if (!readExact(input, m, 4)) return
+                    m
+                } else {
+                    null
+                }
+
+                val lenInt = payloadLen.toInt()
+                val payload = ByteArray(lenInt)
+                if (lenInt > 0 && !readExact(input, payload, lenInt)) return
+                if (mask != null) {
+                    for (i in 0 until lenInt) {
+                        payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+                    }
+                }
+
+                when (opcode) {
+                    0x8 -> {
+                        client.sendClose()
+                        return
+                    }
+                    0x9 -> client.sendPong(payload)
+                    0xA -> { /* pong ignored */ }
+                    0x1 -> {
+                        fragmentBuffer.reset()
+                        fragmentBuffer.write(payload)
+                        inTextMessage = true
+                        if (fin) {
+                            val text = fragmentBuffer.toString("UTF-8")
+                            fragmentBuffer.reset()
+                            inTextMessage = false
+                            handleWsMessage(client, text)
+                        }
+                    }
+                    0x0 -> {
+                        if (inTextMessage) {
+                            if (fragmentBuffer.size() + payload.size > MAX_WS_PAYLOAD_BYTES) {
+                                client.sendClose()
+                                return
+                            }
+                            fragmentBuffer.write(payload)
+                            if (fin) {
+                                val text = fragmentBuffer.toString("UTF-8")
+                                fragmentBuffer.reset()
+                                inTextMessage = false
+                                handleWsMessage(client, text)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: IOException) {
+        } finally {
+            cleanupClient(client)
+        }
+    }
+
+    private fun readExact(input: InputStream, buffer: ByteArray, length: Int): Boolean {
+        var offset = 0
+        while (offset < length) {
+            val read = input.read(buffer, offset, length - offset)
+            if (read < 0) return false
+            offset += read
+        }
+        return true
+    }
+
+    private fun handleWsMessage(client: WsClient, rawText: String) {
+        val msg = try {
+            JSONObject(rawText)
+        } catch (_: Exception) {
+            client.sendText(
+                JSONObject()
+                    .put("type", "error")
+                    .put("message", "Invalid JSON payload")
+                    .toString()
+            )
+            return
+        }
+
+        when (optNonEmptyString(msg, "type", "")) {
+            "room:register" -> {
+                val pin = normalizePin(msg.opt("pin"))
+                if (pin.isEmpty()) {
+                    client.sendText(
+                        JSONObject()
+                            .put("type", "error")
+                            .put("message", "Invalid 6-digit PIN")
+                            .toString()
+                    )
+                    return
+                }
+
+                val prev = clientMeta[client]
+                if (prev != null && prev.role == "receiver" && prev.pin != pin) {
+                    val oldRoom = rooms[prev.pin]
+                    if (oldRoom != null && oldRoom.receiver === client) {
+                        oldRoom.sender?.sendText(
+                            JSONObject()
+                                .put("type", "peer:left")
+                                .put("role", "receiver")
+                                .put("pin", prev.pin)
+                                .toString()
+                        )
+                        rooms.remove(prev.pin)
+                    }
+                }
+
+                val name = optNonEmptyString(msg, "name", "Android TV").take(48)
+                val deviceType = optNonEmptyString(msg, "deviceType", "tv").take(16)
+                rooms[pin] = RoomEntry(
+                    pin = pin,
+                    name = name,
+                    receiver = client,
+                    sender = null,
+                    createdAt = System.currentTimeMillis(),
+                    deviceType = deviceType
+                )
+                clientMeta[client] = ClientMeta(pin, "receiver")
+                client.sendText(
+                    JSONObject()
+                        .put("type", "room:registered")
+                        .put("pin", pin)
+                        .put("name", name)
+                        .toString()
+                )
+                broadcastRoomList()
+            }
+
+            "room:join" -> {
+                val pin = normalizePin(msg.opt("pin"))
+                val room = rooms[pin]
+                if (room == null || room.receiver.closed) {
+                    client.sendText(
+                        JSONObject()
+                            .put("type", "room:not-found")
+                            .put("pin", pin)
+                            .toString()
+                    )
+                    return
+                }
+
+                val previousSender = room.sender
+                if (previousSender != null && previousSender !== client && !previousSender.closed) {
+                    previousSender.sendText(
+                        JSONObject()
+                            .put("type", "peer:left")
+                            .put("role", "replaced")
+                            .put("pin", pin)
+                            .toString()
+                    )
+                }
+
+                room.sender = client
+                clientMeta[client] = ClientMeta(pin, "sender")
+                val senderName = optNonEmptyString(msg, "name", "Sender Device").take(48)
+                client.sendText(
+                    JSONObject()
+                        .put("type", "room:joined")
+                        .put("pin", pin)
+                        .put("receiverName", room.name)
+                        .toString()
+                )
+                room.receiver.sendText(
+                    JSONObject()
+                        .put("type", "peer:joined")
+                        .put("role", "sender")
+                        .put("name", senderName)
+                        .put("pin", pin)
+                        .toString()
+                )
+                broadcastRoomList()
+            }
+
+            "signal:offer", "signal:answer", "signal:ice" -> {
+                val meta = clientMeta[client] ?: return
+                val room = rooms[meta.pin] ?: return
+                val target = if (meta.role == "sender") room.receiver else room.sender
+                if (target != null && !target.closed) {
+                    val out = JSONObject()
+                        .put("type", optNonEmptyString(msg, "type", ""))
+                        .put("pin", meta.pin)
+                    if (msg.has("payload") && !msg.isNull("payload")) {
+                        out.put("payload", msg.opt("payload"))
+                    }
+                    if (msg.has("senderName") && !msg.isNull("senderName")) {
+                        out.put("senderName", msg.optString("senderName", "").take(48))
+                    }
+                    target.sendText(out.toString())
+                }
+            }
+
+            "room:leave" -> {
+                val meta = clientMeta[client] ?: return
+                val room = rooms[meta.pin] ?: return
+                if (meta.role == "sender" && room.sender === client) {
+                    room.sender = null
+                    room.receiver.sendText(
+                        JSONObject()
+                            .put("type", "peer:left")
+                            .put("role", "sender")
+                            .put("pin", meta.pin)
+                            .toString()
+                    )
+                } else if (meta.role == "receiver" && room.receiver === client) {
+                    room.sender?.sendText(
+                        JSONObject()
+                            .put("type", "peer:left")
+                            .put("role", "receiver")
+                            .put("pin", meta.pin)
+                            .toString()
+                    )
+                    rooms.remove(meta.pin)
+                }
+                broadcastRoomList()
+            }
+
+            "ping" -> {
+                client.sendText(
+                    JSONObject()
+                        .put("type", "pong")
+                        .put("ts", System.currentTimeMillis())
+                        .toString()
+                )
+            }
+        }
+    }
+
+    private fun cleanupClient(client: WsClient) {
+        allClients.remove(client)
+        val meta = clientMeta.remove(client)
+        client.close()
+        if (meta == null) return
+        val room = rooms[meta.pin] ?: return
+        if (meta.role == "receiver" && room.receiver === client) {
+            room.sender?.sendText(
+                JSONObject()
+                    .put("type", "peer:left")
+                    .put("role", "receiver")
+                    .put("pin", meta.pin)
+                    .toString()
+            )
+            rooms.remove(meta.pin)
+            broadcastRoomList()
+        } else if (meta.role == "sender" && room.sender === client) {
+            room.sender = null
+            room.receiver.sendText(
+                JSONObject()
+                    .put("type", "peer:left")
+                    .put("role", "sender")
+                    .put("pin", meta.pin)
+                    .toString()
+            )
+            broadcastRoomList()
+        }
+    }
+
+    private fun broadcastRoomList() {
+        val payload = JSONObject()
+            .put("type", "rooms:list")
+            .put("rooms", buildRoomsJsonArray())
+            .toString()
+        val dead = ArrayList<WsClient>()
+        for (client in allClients) {
+            if (!client.sendText(payload)) {
+                dead.add(client)
+            }
+        }
+        for (client in dead) {
+            cleanupClient(client)
+        }
+    }
+
+    private fun buildRoomsJsonArray(): JSONArray {
+        val array = JSONArray()
+        for (room in rooms.values) {
+            if (room.receiver.closed) continue
+            val busy = room.sender != null && room.sender?.closed == false
+            array.put(
+                JSONObject()
+                    .put("pin", room.pin)
+                    .put("name", room.name)
+                    .put("busy", busy)
+                    .put("deviceType", room.deviceType)
+                    .put("createdAt", room.createdAt)
+            )
+        }
+        return array
+    }
+
+    private fun normalizePin(raw: Any?): String {
+        val digits = (raw?.toString() ?: "").filter { it.isDigit() }.take(6)
+        if (digits.length != 6) return ""
+        return "\${digits.substring(0, 3)}-\${digits.substring(3, 6)}"
+    }
+
+    private fun optNonEmptyString(obj: JSONObject, key: String, fallback: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        val value = obj.optString(key, "").trim()
+        return if (value.isEmpty()) fallback else value
     }
 }
 `;
@@ -698,6 +1560,7 @@ dependencies {
   // AndroidManifest & Kotlin sources
   zip.file('app/src/main/AndroidManifest.xml', generateAndroidManifest(config));
   zip.file(`app/src/main/java/${pkgPath}/MainActivity.kt`, generateMainActivityKt(config));
+  zip.file(`app/src/main/java/${pkgPath}/LocalLanServer.kt`, generateLocalLanServerKt(config));
   if (config.autoStartOnBoot) {
     zip.file(`app/src/main/java/${pkgPath}/BootReceiver.kt`, generateBootReceiverKt(config));
   }

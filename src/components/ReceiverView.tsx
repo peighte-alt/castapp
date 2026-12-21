@@ -103,16 +103,33 @@ export function ReceiverView({
       ? Smartphone
       : Laptop;
 
+  const isAndroidApp =
+    typeof window !== 'undefined' && Boolean(window.AndroidTVBridge);
+  const localServerRunning =
+    !isAndroidApp ||
+    (typeof window.AndroidTVBridge?.isLocalServerRunning === 'function'
+      ? window.AndroidTVBridge.isLocalServerRunning()
+      : false);
+  const bridgePort =
+    (typeof window !== 'undefined' &&
+      typeof window.AndroidTVBridge?.getLocalServerPort === 'function' &&
+      window.AndroidTVBridge.getLocalServerPort()) ||
+    networkInfo?.port ||
+    3000;
   const bridgeIp =
     typeof window !== 'undefined' && window.AndroidTVBridge?.getLocalIpAddress
       ? window.AndroidTVBridge.getLocalIpAddress()
       : '';
 
-  const baseOrigin = bridgeIp
-    ? `http://${bridgeIp}:${networkInfo?.port || 3000}`
+  const baseOrigin = isAndroidApp
+    ? localServerRunning && bridgeIp
+      ? `http://${bridgeIp}:${bridgePort}`
+      : ''
     : networkInfo?.primaryOrigin || window.location.origin;
 
-  const pairingUrl = `${baseOrigin}/?mode=sender&pin=${encodeURIComponent(pin)}`;
+  const pairingUrl = baseOrigin
+    ? `${baseOrigin}/?mode=sender&pin=${encodeURIComponent(pin)}`
+    : `AIRCAST-PIN:${pin}`;
 
   // Register room with local signaling WebSocket server
   useEffect(() => {
@@ -516,6 +533,15 @@ export function ReceiverView({
   };
 
   const handleCopyUrl = async () => {
+    if (!baseOrigin) {
+      onToast(
+        lang === 'km'
+          ? 'សូមភ្ជាប់ Wi-Fi ឬដំឡើង APK កំណែថ្មីដែលមាន LAN Server'
+          : 'Connect to Wi-Fi or install the latest APK with built-in LAN server',
+        'warning'
+      );
+      return;
+    }
     const ok = await copyToClipboard(pairingUrl);
     if (ok) {
       setCopiedUrl(true);
@@ -855,19 +881,30 @@ export function ReceiverView({
               )}
             </div>
 
-            <p className="text-xs text-slate-400 leading-relaxed text-center">{t.scanHint}</p>
+            <p className="text-xs text-slate-400 leading-relaxed text-center">
+              {baseOrigin
+                ? t.scanHint
+                : isAndroidApp && !localServerRunning
+                ? lang === 'km'
+                  ? 'សូមដំឡើង APK កំណែថ្មីពី GitHub ដើម្បីបើកម៉ាស៊ីនបម្រើ Wi-Fi (port 3000) សម្រាប់ស្កេន QR'
+                  : 'Install the latest APK update from GitHub to enable the built-in Wi-Fi QR server'
+                : lang === 'km'
+                ? 'សូមភ្ជាប់ទៅ Wi-Fi ឬ Hotspot ដើម្បីបង្កើតតំណស្កេន QR'
+                : 'Connect to Wi-Fi or a hotspot to generate a scannable QR URL'}
+            </p>
 
             {/* Local LAN URL copy row */}
             <div className="pt-4 border-t border-slate-800 space-y-2">
               <div className="text-xs text-slate-400">{t.lanUrlLabel}</div>
               <div className="flex items-center gap-2">
                 <div className="flex-1 truncate px-3 py-2 rounded-lg bg-[#090C12] border border-slate-800 font-mono text-xs text-cyan-300">
-                  {baseOrigin}
+                  {baseOrigin || (lang === 'km' ? 'មិនទាន់មាន IP Wi-Fi' : 'No LAN URL active')}
                 </div>
                 <button
                   type="button"
                   onClick={handleCopyUrl}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white transition-colors cursor-pointer shrink-0"
+                  disabled={!baseOrigin}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white transition-colors cursor-pointer shrink-0"
                 >
                   {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{t.copyUrl}</span>
