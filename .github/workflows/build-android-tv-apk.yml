@@ -81,9 +81,22 @@ jobs:
           name: AirCast-TV-Offline-APK
           path: AirCast-TV-Offline.apk
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release (Tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: AirCast-TV-Offline.apk
           generate_release_notes: true
+
+      - name: Publish Latest GitHub Release
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: AirCast TV Offline (Latest APK)
+          body: |
+            Download `AirCast-TV-Offline.apk` below to install on your Android TV, Google TV, or Android TV Box.
+            - Built automatically from `${{ github.sha }}`
+            - Supports Android TV Leanback Launcher, D-pad navigation, Keep Screen Awake, and offline local Wi-Fi P2P WebRTC screen casting.
+          files: AirCast-TV-Offline.apk
+          make_latest: 'true'
