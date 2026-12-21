@@ -12,7 +12,7 @@ async function main() {
       versionName: process.env.ANDROID_VERSION_NAME || '1.0.0',
       versionCode: Number(process.env.ANDROID_VERSION_CODE || 1),
       launchMode: 'offline_embedded',
-      orientation: 'sensorLandscape',
+      orientation: 'fullSensor',
       keepScreenOn: true,
       allowCleartextLan: true,
       defaultReceiverMode: true,

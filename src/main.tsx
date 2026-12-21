@@ -3,7 +3,11 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-if ('serviceWorker' in navigator) {
+const isEmbeddedAndroidApp =
+  Boolean(window.AndroidTVBridge) ||
+  window.location.hostname === 'appassets.androidplatform.net';
+
+if ('serviceWorker' in navigator && !isEmbeddedAndroidApp) {
   if (import.meta.env.PROD) {
     registerSW({ immediate: true });
   } else {

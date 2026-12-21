@@ -27,8 +27,11 @@ export default function App() {
     if (pinParam) setInitialPin(pinParam);
   }, []);
 
-  // Load real local LAN IP addresses from Express backend
+  // Load real local LAN IP addresses from Express backend (skip inside embedded offline APK)
   useEffect(() => {
+    if (window.location.hostname === 'appassets.androidplatform.net') {
+      return;
+    }
     fetch('/api/network-info')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: NetworkInfo | null) => {

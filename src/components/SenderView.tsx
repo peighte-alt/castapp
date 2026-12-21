@@ -454,9 +454,22 @@ export function SenderView({
           </div>
 
           {!supportsDisplayMedia && (
-            <div className="flex items-start gap-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-xs text-amber-200 leading-relaxed">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <span>{t.mobileUnsupported}</span>
+            <div className="space-y-3 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-xs text-amber-200 leading-relaxed">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>{t.mobileUnsupported}</span>
+              </div>
+              {typeof window !== 'undefined' && window.AndroidTVBridge?.openSystemCastSettings && (
+                <button
+                  type="button"
+                  onClick={() => window.AndroidTVBridge?.openSystemCastSettings?.()}
+                  className="w-full py-2.5 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#090C12] font-semibold transition-colors cursor-pointer"
+                >
+                  {lang === 'km'
+                    ? 'បើកមុខងារ Cast / Smart View របស់ទូរសព្ទ'
+                    : 'Open Phone Cast / Smart View Settings'}
+                </button>
+              )}
             </div>
           )}
 

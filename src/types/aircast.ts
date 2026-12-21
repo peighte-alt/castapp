@@ -50,10 +50,12 @@ export interface ToastMessage {
 declare global {
   interface Window {
     AndroidTVBridge?: {
+      isAndroidApp?: () => boolean;
       isAndroidTV: () => boolean;
       getDeviceName: () => string;
       getLocalIpAddress: () => string;
       setKeepScreenOn: (enabled: boolean) => void;
+      openSystemCastSettings?: () => boolean;
     };
   }
 }

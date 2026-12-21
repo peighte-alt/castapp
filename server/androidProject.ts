@@ -166,11 +166,13 @@ function generateMainActivityKt(config: AndroidProjectConfig): string {
 import android.annotation.SuppressLint
 import android.app.UiModeManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.format.Formatter
 import android.view.KeyEvent
 import android.view.View
@@ -180,11 +182,13 @@ import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.webkit.WebViewAssetLoader
 import java.net.Inet4Address
@@ -192,7 +196,8 @@ import java.net.NetworkInterface
 
 class MainActivity : ComponentActivity() {
 
-    private lateinit var webView: WebView
+    private var webView: WebView? = null
+    private val assetHost = "appassets.androidplatform.net"
     private val embeddedFallbackUrl = "https://appassets.androidplatform.net/assets/www/index.html"
     private val primaryStartUrl = "${startUrl}"
 
@@ -200,70 +205,89 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 ${keepAwakeFlag}
-        hideSystemBars()
+        try {
+            val assetLoader = WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+                .build()
 
-        val assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
+            val wv = WebView(this).apply {
+                setBackgroundColor(Color.parseColor("#090C12"))
+                isFocusable = true
+                isFocusableInTouchMode = true
+                overScrollMode = View.OVER_SCROLL_NEVER
 
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#090C12"))
-            isFocusable = true
-            isFocusableInTouchMode = true
-            overScrollMode = View.OVER_SCROLL_NEVER
-
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                mediaPlaybackRequiresUserGesture = false
-                allowFileAccess = false
-                allowContentAccess = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                cacheMode = WebSettings.LOAD_DEFAULT
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                setSupportZoom(false)
-            }
-
-            addJavascriptInterface(AndroidTVBridge(this@MainActivity), "AndroidTVBridge")
-
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(
-                    view: WebView,
-                    request: WebResourceRequest
-                ): WebResourceResponse? {
-                    return assetLoader.shouldInterceptRequest(request.url)
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
+                    allowFileAccess = false
+                    allowContentAccess = true
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    setSupportZoom(false)
+                    userAgentString = userAgentString + " AirCastTVApp/1.0"
                 }
 
-                override fun onReceivedError(
-                    view: WebView,
-                    request: WebResourceRequest,
-                    error: android.webkit.WebResourceError
-                ) {
-                    // Fallback to bundled offline receiver if LAN server is unreachable
-                    if (request.isForMainFrame && request.url.toString() != embeddedFallbackUrl) {
-                        view.loadUrl(embeddedFallbackUrl)
+                addJavascriptInterface(AndroidTVBridge(this@MainActivity), "AndroidTVBridge")
+
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest
+                    ): WebResourceResponse? {
+                        if (request.url.host == assetHost) {
+                            return assetLoader.shouldInterceptRequest(request.url)
+                        }
+                        return null
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView,
+                        request: WebResourceRequest,
+                        error: WebResourceError
+                    ) {
+                        if (request.isForMainFrame &&
+                            request.url.host != assetHost &&
+                            request.url.toString() != embeddedFallbackUrl
+                        ) {
+                            view.loadUrl(embeddedFallbackUrl)
+                        }
+                    }
+                }
+
+                webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest) {
+                        runOnUiThread {
+                            try {
+                                request.grant(request.resources)
+                            } catch (_: Exception) {
+                            }
+                        }
                     }
                 }
             }
 
-            webChromeClient = object : WebChromeClient() {
-                override fun onPermissionRequest(request: PermissionRequest) {
-                    runOnUiThread {
-                        request.grant(request.resources)
-                    }
-                }
+            webView = wv
+            setContentView(wv)
+            wv.requestFocus()
+            wv.post { hideSystemBars() }
+            wv.loadUrl(primaryStartUrl)
+        } catch (e: Throwable) {
+            val tv = TextView(this).apply {
+                setBackgroundColor(Color.parseColor("#090C12"))
+                setTextColor(Color.WHITE)
+                setPadding(48, 48, 48, 48)
+                textSize = 16f
+                text = "Unable to initialize Android System WebView.\\nPlease update 'Android System WebView' from Google Play Store.\\n\\n\${e.localizedMessage ?: ""}"
             }
+            setContentView(tv)
         }
-
-        setContentView(webView)
-        webView.requestFocus()
-        webView.loadUrl(primaryStartUrl)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Let Android TV remote D-pad and OK/Enter flow directly to WebView focus engine
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
             return super.dispatchKeyEvent(event)
         }
@@ -272,8 +296,9 @@ ${keepAwakeFlag}
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (this::webView.isInitialized && webView.canGoBack()) {
-            webView.goBack()
+        val wv = webView
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
         } else {
             super.onBackPressed()
         }
@@ -281,42 +306,54 @@ ${keepAwakeFlag}
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            window.decorView.post { hideSystemBars() }
+        }
     }
 
     private fun hideSystemBars() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let { controller ->
-                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+                window.insetsController?.let { controller ->
+                    controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    controller.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
             }
-        } else {
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            )
+        } catch (_: Throwable) {
+            // Safe fallback on OEM ROMs where insetsController is unavailable
         }
     }
 
     override fun onDestroy() {
-        if (this::webView.isInitialized) {
-            webView.destroy()
-        }
+        webView?.destroy()
+        webView = null
         super.onDestroy()
     }
 
     class AndroidTVBridge(private val activity: MainActivity) {
         @JavascriptInterface
+        fun isAndroidApp(): Boolean = true
+
+        @JavascriptInterface
         fun isAndroidTV(): Boolean {
-            val uiModeManager = activity.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
-            return uiModeManager.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+            return try {
+                val uiModeManager = activity.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+                uiModeManager.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+            } catch (_: Exception) {
+                false
+            }
         }
 
         @JavascriptInterface
@@ -324,13 +361,14 @@ ${keepAwakeFlag}
             return listOf(Build.MANUFACTURER, Build.MODEL)
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
-                .ifBlank { "Android TV" }
+                .ifBlank { "Android Device" }
         }
 
         @JavascriptInterface
         fun getLocalIpAddress(): String {
             try {
                 val interfaces = NetworkInterface.getNetworkInterfaces()
+                var fallbackIp = ""
                 while (interfaces.hasMoreElements()) {
                     val iface = interfaces.nextElement()
                     if (!iface.isUp || iface.isLoopback) continue
@@ -338,10 +376,17 @@ ${keepAwakeFlag}
                     while (addrs.hasMoreElements()) {
                         val addr = addrs.nextElement()
                         if (!addr.isLoopbackAddress && addr is Inet4Address) {
-                            return addr.hostAddress ?: ""
+                            val ip = addr.hostAddress ?: continue
+                            if (ip.startsWith("192.168.") || ip.startsWith("10.")) {
+                                return ip
+                            }
+                            if (fallbackIp.isEmpty() && !ip.startsWith("169.254.")) {
+                                fallbackIp = ip
+                            }
                         }
                     }
                 }
+                if (fallbackIp.isNotEmpty()) return fallbackIp
             } catch (_: Exception) {
             }
             return try {
@@ -361,6 +406,27 @@ ${keepAwakeFlag}
                     activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openSystemCastSettings(): Boolean {
+            return try {
+                val intent = Intent(Settings.ACTION_CAST_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(intent)
+                true
+            } catch (_: Exception) {
+                try {
+                    val fallback = Intent(Settings.ACTION_DISPLAY_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(fallback)
+                    true
+                } catch (_: Exception) {
+                    false
                 }
             }
         }

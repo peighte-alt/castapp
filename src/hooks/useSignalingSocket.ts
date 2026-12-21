@@ -25,6 +25,11 @@ export function useSignalingSocket(onMessage: (msg: SignalMessage) => void) {
 
   const connect = useCallback(() => {
     if (!mountedRef.current) return;
+    // Offline embedded Android APK runs directly from WebViewAssetLoader with no /ws server
+    if (window.location.hostname === 'appassets.androidplatform.net') {
+      setConnected(false);
+      return;
+    }
     if (
       wsRef.current &&
       (wsRef.current.readyState === WebSocket.OPEN ||
