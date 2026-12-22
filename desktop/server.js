@@ -934,22 +934,26 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
 
   function start() {
     return new Promise((resolve) => {
-      const tryListen = (port) => {
-        server.once('error', () => {
+      const tryListen = (port, host) => {
+        const onErr = () => {
           if (port !== 0) {
-            tryListen(0);
+            tryListen(0, host);
+          } else if (host !== '127.0.0.1') {
+            tryListen(0, '127.0.0.1');
           } else {
             resolve(0);
           }
-        });
-        server.listen(port, '0.0.0.0', () => {
+        };
+        server.once('error', onErr);
+        server.listen(port, host, () => {
+          server.removeListener('error', onErr);
           const addr = server.address();
           activePort = addr && typeof addr === 'object' ? addr.port : preferredPort;
           startUdpDiscovery();
           resolve(activePort);
         });
       };
-      tryListen(preferredPort);
+      tryListen(preferredPort, '0.0.0.0');
     });
   }
 
