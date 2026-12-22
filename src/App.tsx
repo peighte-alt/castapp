@@ -7,13 +7,17 @@ import {
   Laptop,
   Loader2,
   Maximize,
+  Minimize,
   Power,
+  Scaling,
   Smartphone,
   Tablet,
   Tv,
   Volume2,
   VolumeX,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useSignalingSocket, type SignalMessage } from './hooks/useSignalingSocket';
 import { usePWAInstall } from './hooks/usePWAInstall';
@@ -53,6 +57,12 @@ const COPY = {
     unsupportedCast: 'សូមដំឡើង APK លើទូរសព្ទ ឬប្រើ Wireless Projection របស់ប្រព័ន្ធ',
     receivingFrom: (name: string) => `កំពុងបង្ហាញពី ${name}`,
     stoppedMsg: 'បានបញ្ឈប់ការបញ្ចាំង',
+    fitMode: 'សមល្មម',
+    coverMode: 'ពេញអេក្រង់',
+    stretchMode: 'ពន្លាតពេញ',
+    zoomIn: 'ពង្រីក',
+    zoomOut: 'បង្រួម',
+    resetZoom: 'កំណត់ដើម',
   },
   en: {
     title: 'Wireless Projection',
@@ -78,6 +88,12 @@ const COPY = {
     unsupportedCast: 'Install the APK on mobile or use system Wireless Projection to cast out.',
     receivingFrom: (name: string) => `Mirroring from ${name}`,
     stoppedMsg: 'Projection stopped',
+    fitMode: 'Fit',
+    coverMode: 'Fill',
+    stretchMode: 'Stretch',
+    zoomIn: 'Zoom In',
+    zoomOut: 'Zoom Out',
+    resetZoom: 'Reset Zoom',
   },
 };
 
@@ -123,6 +139,17 @@ export default function App() {
     channels: 2,
   });
   const [isMuted, setIsMuted] = useState(false);
+  const [displayMode, setDisplayMode] = useState<'contain' | 'cover' | 'fill'>(() => {
+    try {
+      const saved = localStorage.getItem('aircast_display_mode');
+      if (saved === 'contain' || saved === 'cover' || saved === 'fill') return saved;
+    } catch {
+      // ignore storage error
+    }
+    return 'contain';
+  });
+  const [displayZoom, setDisplayZoom] = useState<number>(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -756,6 +783,41 @@ export default function App() {
     }
   };
 
+  const cycleDisplayMode = () => {
+    setDisplayMode((prev) => {
+      const next = prev === 'contain' ? 'cover' : prev === 'cover' ? 'fill' : 'contain';
+      try {
+        localStorage.setItem('aircast_display_mode', next);
+      } catch {
+        // ignore storage error
+      }
+      const label = next === 'contain' ? t.fitMode : next === 'cover' ? t.coverMode : t.stretchMode;
+      showToast(label, 'info');
+      return next;
+    });
+  };
+
+  const adjustZoom = (delta: number) => {
+    setDisplayZoom((prev) => Math.max(0.8, Math.min(2, Math.round((prev + delta) * 10) / 10)));
+  };
+
+  const resetDisplay = () => {
+    setDisplayZoom(1);
+    setDisplayMode('contain');
+    try {
+      localStorage.setItem('aircast_display_mode', 'contain');
+    } catch {
+      // ignore
+    }
+    showToast(`${t.fitMode} • 100%`, 'info');
+  };
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -765,6 +827,14 @@ export default function App() {
           setShowHelp(false);
         } else if (receiveMode !== 'idle') {
           stopReceiving();
+        }
+      } else if (receiveMode !== 'idle') {
+        if (e.key === '+' || e.key === '=') {
+          adjustZoom(0.1);
+        } else if (e.key === '-') {
+          adjustZoom(-0.1);
+        } else if (e.key === '0') {
+          resetDisplay();
         }
       }
     };
@@ -814,7 +884,7 @@ export default function App() {
             audioCtxRef.current.resume().catch(() => {});
           }
         }}
-        className={`fixed inset-0 z-40 bg-black items-center justify-center ${
+        className={`fixed inset-0 z-40 bg-black overflow-hidden items-center justify-center ${
           isReceiving ? 'flex' : 'hidden'
         }`}
       >
@@ -822,7 +892,14 @@ export default function App() {
           <img
             src={mjpegUrl}
             alt={receiveFrom}
-            className="w-full h-full object-contain"
+            className={`w-full h-full transition-transform duration-150 ${
+              displayMode === 'cover'
+                ? 'object-cover'
+                : displayMode === 'fill'
+                ? 'object-fill'
+                : 'object-contain'
+            }`}
+            style={{ transform: `scale(${displayZoom})` }}
           />
         )}
         <video
@@ -830,19 +907,83 @@ export default function App() {
           autoPlay
           playsInline
           muted={isMuted}
-          className={`w-full h-full object-contain ${receiveMode === 'webrtc' ? 'block' : 'hidden'}`}
+          className={`w-full h-full transition-transform duration-150 ${
+            displayMode === 'cover'
+              ? 'object-cover'
+              : displayMode === 'fill'
+              ? 'object-fill'
+              : 'object-contain'
+          } ${receiveMode === 'webrtc' ? 'block' : 'hidden'}`}
+          style={{ transform: `scale(${displayZoom})` }}
         />
 
-        {/* Minimal Floating Receiver Controls */}
-        <div className="fixed top-4 right-4 z-50 flex items-center gap-2 px-3 py-2 rounded-full bg-black/65 backdrop-blur-md border border-white/15">
-          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          <span className="text-xs sm:text-sm text-white font-medium max-w-[140px] truncate">
-            {t.receivingFrom(receiveFrom)}
+        {/* Minimal Floating Receiver Controls (TV D-Pad friendly) */}
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="fixed top-4 right-4 left-4 sm:left-auto z-50 flex flex-wrap items-center justify-end gap-1.5 px-2.5 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15"
+        >
+          <span className="hidden sm:inline-flex items-center gap-1.5 pl-1 pr-1.5 max-w-[150px]">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+            <span className="text-xs sm:text-sm text-white font-medium truncate">
+              {t.receivingFrom(receiveFrom)}
+            </span>
           </span>
+
+          {/* Zoom Out / Reset % / Zoom In */}
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
+            onClick={() => adjustZoom(-0.1)}
+            aria-label={t.zoomOut}
+            title={t.zoomOut}
+            className="p-1.5 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-slate-200 cursor-pointer"
+          >
+            <ZoomOut className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={resetDisplay}
+            aria-label={t.resetZoom}
+            title={t.resetZoom}
+            className="px-1.5 py-1 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-[11px] font-semibold text-white tabular-nums cursor-pointer"
+          >
+            {Math.round(displayZoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => adjustZoom(0.1)}
+            aria-label={t.zoomIn}
+            title={t.zoomIn}
+            className="p-1.5 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-slate-200 cursor-pointer"
+          >
+            <ZoomIn className="w-4 h-4" />
+          </button>
+
+          {/* Fit / Fill / Stretch Mode Toggle */}
+          <button
+            type="button"
+            onClick={cycleDisplayMode}
+            aria-label={
+              displayMode === 'contain'
+                ? t.fitMode
+                : displayMode === 'cover'
+                ? t.coverMode
+                : t.stretchMode
+            }
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-white text-xs font-medium cursor-pointer"
+          >
+            <Scaling className="w-3.5 h-3.5 text-[#38BDF8]" />
+            <span>
+              {displayMode === 'contain'
+                ? t.fitMode
+                : displayMode === 'cover'
+                ? t.coverMode
+                : t.stretchMode}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setIsMuted((m) => {
                 const next = !m;
                 if (!next && audioCtxRef.current?.state === 'suspended') {
@@ -852,7 +993,7 @@ export default function App() {
               });
             }}
             aria-label="Mute"
-            className="p-1.5 rounded-full hover:bg-white/15 text-slate-200 cursor-pointer"
+            className="p-1.5 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-slate-200 cursor-pointer"
           >
             {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
           </button>
@@ -860,14 +1001,14 @@ export default function App() {
             type="button"
             onClick={toggleFullscreen}
             aria-label="Fullscreen"
-            className="p-1.5 rounded-full hover:bg-white/15 text-slate-200 cursor-pointer"
+            className="p-1.5 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-slate-200 cursor-pointer"
           >
-            <Maximize className="w-4 h-4" />
+            {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
           </button>
           <button
             type="button"
             onClick={stopReceiving}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 text-rose-300 text-xs font-medium cursor-pointer"
           >
             <Power className="w-3.5 h-3.5" />
             <span>{t.disconnect}</span>
