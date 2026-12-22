@@ -1,52 +1,785 @@
 import JSZip from 'jszip';
+import fs from 'fs';
+import path from 'path';
 
-function sanitizeOrigin(rawOrigin?: string): string {
-  const fallback = 'https://ais-pre-bmrq6g2kitkzlpstqsxoyr-196375062780.asia-southeast1.run.app';
-  if (!rawOrigin || typeof rawOrigin !== 'string') return fallback;
+function sanitizeOptionalOrigin(rawOrigin?: string): string {
+  if (!rawOrigin || typeof rawOrigin !== 'string') return '';
   const trimmed = rawOrigin.trim();
+  if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return fallback;
-    // Strip path/query/hash and block characters unsafe for shell/batch scripts
-    const clean = parsed.origin;
-    if (/[^a-zA-Z0-9.:\/\-]/.test(clean)) return fallback;
-    return clean;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    // Never bake temporary AI Studio preview URLs that return 404 for end users
+    if (parsed.hostname.includes('.run.app')) return '';
+    if (/[^a-zA-Z0-9.:\/\-]/.test(parsed.origin)) return '';
+    return parsed.origin;
   } catch {
-    return fallback;
+    return '';
   }
 }
 
-export async function buildDesktopUsbLauncherZip(rawOrigin?: string): Promise<{
+function buildStandalonePcHtml(customOrigin: string): string {
+  const originLiteral = JSON.stringify(customOrigin);
+  return `<!doctype html>
+<html lang="km">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AirCast TV Offline — PC</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #0B0D12;
+      color: #F1F5F9;
+      font-family: "Kantumruy Pro", "Segoe UI", system-ui, -apple-system, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .card {
+      width: min(92vw, 460px);
+      background: #1C1E24;
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 26px;
+      padding: 26px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 600;
+      color: #FFFFFF;
+    }
+    .spin {
+      width: 18px;
+      height: 18px;
+      border: 2px solid rgba(255,255,255,0.2);
+      border-top-color: #38BDF8;
+      border-radius: 50%;
+      animation: rot 0.9s linear infinite;
+    }
+    @keyframes rot { to { transform: rotate(360deg); } }
+    .status {
+      display: flex;
+      align-items: center;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: #14171F;
+      border: 1px solid rgba(255,255,255,0.08);
+      font-size: 13px;
+      color: #CBD5E1;
+      margin-bottom: 16px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #38BDF8;
+      margin-right: 10px;
+      flex-shrink: 0;
+    }
+    .dot.ok { background: #34D399; }
+    label {
+      display: block;
+      font-size: 12px;
+      color: #94A3B8;
+      margin-bottom: 6px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    input {
+      flex: 1;
+      min-width: 0;
+      padding: 11px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.14);
+      background: #111318;
+      color: #FFFFFF;
+      font-size: 14px;
+      outline: none;
+    }
+    input:focus { border-color: #38BDF8; }
+    button {
+      padding: 11px 16px;
+      border-radius: 12px;
+      border: 0;
+      background: #38BDF8;
+      color: #0B0D12;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button.sec {
+      width: 100%;
+      background: #2A2E38;
+      color: #E2E8F0;
+      margin-top: 8px;
+    }
+    button:hover { opacity: 0.92; }
+    .tips {
+      background: #14171F;
+      border: 1px solid rgba(255,255,255,0.06);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: #94A3B8;
+    }
+    .tips strong { color: #F1F5F9; }
+    .msg {
+      min-height: 18px;
+      font-size: 12.5px;
+      color: #FDA4AF;
+      margin-bottom: 10px;
+    }
+    .msg.ok { color: #6EE7B7; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <h1>AirCast TV Offline (PC)</h1>
+      <div class="spin" id="spinner"></div>
+    </div>
+
+    <div class="status">
+      <span class="dot" id="dot"></span>
+      <span id="statusText">កំពុងស្វែងរកទូរសព្ទ / Tablet តាម USB ឬ Local...</span>
+    </div>
+
+    <label for="addr">អាសយដ្ឋាន IP ទូរសព្ទ ឬ Tablet (USB Tethering / Wi-Fi)</label>
+    <div class="row">
+      <input id="addr" type="text" placeholder="192.168.42.129:3000" />
+      <button id="goBtn" type="button">ភ្ជាប់</button>
+    </div>
+    <div class="msg" id="msg"></div>
+
+    <div class="tips">
+      <div><strong>វិធី ១ (USB ផ្ទាល់ — មិនបាច់ Wi-Fi):</strong> ដោតខ្សែ USB → បើក <strong>USB Tethering</strong> លើទូរសព្ទ/Tablet → មើល IP ក្នុងប៊ូតុង <strong>PC USB</strong> លើទូរសព្ទ រួចវាយបញ្ចូលខាងលើ។</div>
+      <div style="margin-top:6px;"><strong>វិធី ២ (Auto USB / ADB):</strong> ដាក់ <code>adb.exe</code> នៅជិត <code>AirCast-USB-Windows.bat</code> ដើម្បីដោតខ្សែភ្លាមបើកភ្លាម។</div>
+      <div style="margin-top:6px;"><strong>វិធី ៣ (Local Server):</strong> ប្រសិនបើមាន Node.js លើកុំព្យូទ័រ កម្មវិធីនឹងបើក <code>http://127.0.0.1:3000</code> ស្វ័យប្រវត្តិ។</div>
+    </div>
+
+    <button class="sec" id="usbBtn" type="button">សាកភ្ជាប់ USB ផ្ទាល់ (127.0.0.1:3001)</button>
+    <button class="sec" id="localBtn" type="button">បើក PC Local Server (127.0.0.1:3000)</button>
+  </div>
+
+  <script>
+    const CUSTOM_ORIGIN = ${originLiteral};
+    const addrInput = document.getElementById('addr');
+    const msgEl = document.getElementById('msg');
+    const statusText = document.getElementById('statusText');
+    const dot = document.getElementById('dot');
+
+    try {
+      const last = localStorage.getItem('aircast_last_addr');
+      if (last) addrInput.value = last;
+    } catch {}
+
+    function normalizeUrl(raw) {
+      let val = String(raw || '').trim();
+      if (!val) return '';
+      if (!/^https?:\\/\\//i.test(val)) {
+        if (!/:\\d+/.test(val)) val = val.replace(/\\/+$/, '') + ':3000';
+        val = 'http://' + val;
+      }
+      return val.replace(/\\/+$/, '');
+    }
+
+    async function probe(baseUrl, timeoutMs) {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), timeoutMs || 1000);
+      try {
+        const res = await fetch(baseUrl + '/api/health', { signal: ctrl.signal, cache: 'no-store' });
+        clearTimeout(t);
+        return res.ok;
+      } catch {
+        clearTimeout(t);
+        return false;
+      }
+    }
+
+    async function connectTo(rawUrl, suffix) {
+      const url = normalizeUrl(rawUrl);
+      if (!url) return;
+      msgEl.className = 'msg';
+      msgEl.textContent = 'កំពុងភ្ជាប់ទៅ ' + url + '...';
+      const ok = await probe(url, 1800);
+      if (ok) {
+        try { localStorage.setItem('aircast_last_addr', url); } catch {}
+        dot.className = 'dot ok';
+        msgEl.className = 'msg ok';
+        msgEl.textContent = 'ភ្ជាប់ជោគជ័យ! កំពុងបើក...';
+        window.location.href = url + (suffix || '/');
+      } else {
+        msgEl.className = 'msg';
+        msgEl.textContent = 'មិនទាន់រកឃើញកម្មវិធីលើ ' + url + ' — សូមបើក AirCast លើទូរសព្ទ/Tablet ជាមុន។';
+      }
+    }
+
+    document.getElementById('goBtn').addEventListener('click', () => connectTo(addrInput.value));
+    addrInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') connectTo(addrInput.value);
+    });
+    document.getElementById('usbBtn').addEventListener('click', () => connectTo('http://127.0.0.1:3001', '/?usb=1'));
+    document.getElementById('localBtn').addEventListener('click', () => connectTo('http://127.0.0.1:3000', '/'));
+
+    let scanning = true;
+    async function autoScan() {
+      if (!scanning) return;
+      const targets = [
+        { url: 'http://127.0.0.1:3001', suffix: '/?usb=1', label: 'USB Direct (3001)' },
+        { url: 'http://127.0.0.1:3000', suffix: '/', label: 'PC Local Server (3000)' },
+      ];
+      if (CUSTOM_ORIGIN) {
+        targets.push({ url: CUSTOM_ORIGIN, suffix: '/', label: CUSTOM_ORIGIN });
+      }
+      for (const target of targets) {
+        if (await probe(target.url, 800)) {
+          scanning = false;
+          dot.className = 'dot ok';
+          statusText.textContent = 'រកឃើញ ' + target.label + ' — កំពុងបើក...';
+          window.location.href = target.url + target.suffix;
+          return;
+        }
+      }
+      setTimeout(autoScan, 1800);
+    }
+    autoScan();
+  </script>
+</body>
+</html>
+`;
+}
+
+function buildLocalNodeServerMjs(): string {
+  return `import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WWW_DIR = path.join(__dirname, 'www');
+const PORTS = [3000, 3002, 3005, 8080];
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+const rooms = new Map();
+const clients = new Set();
+const meta = new WeakMap();
+const mirrorChannels = new Map();
+const stoppedUntil = new Map();
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.zip': 'application/zip',
+};
+
+function getIps() {
+  const out = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const info of nets[name] || []) {
+      if (info.family === 'IPv4' && !info.internal) out.push(info.address);
+    }
+  }
+  return Array.from(new Set(out));
+}
+
+function normPin(raw) {
+  const d = String(raw || '').replace(/\\D/g, '').slice(0, 6);
+  return d.length === 6 ? d.slice(0, 3) + '-' + d.slice(3, 6) : '';
+}
+
+function sendWs(sock, obj) {
+  if (!sock || sock.destroyed) return;
+  const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+  const len = payload.length;
+  let header;
+  if (len <= 125) {
+    header = Buffer.from([0x81, len]);
+  } else if (len <= 65535) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  try {
+    sock.write(Buffer.concat([header, payload]));
+  } catch {}
+}
+
+function broadcastRooms() {
+  const list = Array.from(rooms.values()).map((r) => ({
+    pin: r.pin,
+    name: r.name,
+    busy: Boolean(r.sender && !r.sender.destroyed),
+    deviceType: r.deviceType,
+    createdAt: r.createdAt,
+  }));
+  for (const s of clients) sendWs(s, { type: 'rooms:list', rooms: list });
+}
+
+function sendJson(res, status, obj) {
+  const body = Buffer.from(JSON.stringify(obj));
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  });
+  res.end(body);
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (c) => {
+      total += c.length;
+      if (total > limit) {
+        req.destroy();
+        reject(new Error('Too large'));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function getCh(pin) {
+  let ch = mirrorChannels.get(pin);
+  if (!ch) {
+    ch = { active: false, latestFrame: null, listeners: new Set(), audioActive: false, sr: 44100, ch: 2, audioListeners: new Set() };
+    mirrorChannels.set(pin, ch);
+  }
+  return ch;
+}
+
+function createServer() {
+  const server = http.createServer(async (req, res) => {
+    const parsed = new URL(req.url || '/', 'http://127.0.0.1');
+    const p = parsed.pathname;
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+      res.end();
+      return;
+    }
+
+    if (p === '/api/health') {
+      sendJson(res, 200, { ok: true, activeRooms: rooms.size, port: server.address().port });
+      return;
+    }
+
+    if (p === '/api/network-info') {
+      const ips = getIps();
+      const port = server.address().port;
+      sendJson(res, 200, {
+        port,
+        ips,
+        primaryOrigin: ips.length ? 'http://' + ips[0] + ':' + port : 'http://127.0.0.1:' + port,
+        requestOrigin: 'http://' + (req.headers.host || '127.0.0.1:' + port),
+        activeReceivers: rooms.size,
+      });
+      return;
+    }
+
+    if (p === '/api/rooms') {
+      const list = Array.from(rooms.values()).map((r) => ({
+        pin: r.pin, name: r.name, busy: Boolean(r.sender && !r.sender.destroyed), deviceType: r.deviceType, createdAt: r.createdAt,
+      }));
+      sendJson(res, 200, { rooms: list });
+      return;
+    }
+
+    if (p === '/api/download/desktop-usb-launcher') {
+      const selfZip = path.join(WWW_DIR, 'AirCast-PC-USB-Launcher.zip');
+      if (fs.existsSync(selfZip)) {
+        const buf = fs.readFileSync(selfZip);
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': 'attachment; filename="AirCast-PC-USB-Launcher.zip"',
+          'Content-Length': buf.length,
+        });
+        res.end(buf);
+        return;
+      }
+      sendJson(res, 404, { error: 'Not found' });
+      return;
+    }
+
+    if (p === '/api/mirror/frame' && req.method === 'POST') {
+      const pin = normPin(parsed.searchParams.get('pin'));
+      if (!pin) { sendJson(res, 400, { error: 'Invalid PIN' }); return; }
+      try {
+        const frame = await readBody(req, 4 * 1024 * 1024);
+        const until = stoppedUntil.get(pin);
+        if (until && Date.now() < until) { sendJson(res, 410, { ok: false, stopped: true }); return; }
+        stoppedUntil.delete(pin);
+        const ch = getCh(pin);
+        const was = ch.active;
+        ch.active = true;
+        ch.latestFrame = frame;
+        if (!was) {
+          const room = rooms.get(pin);
+          sendWs(room?.receiver, {
+            type: 'mirror:started', pin,
+            senderName: (parsed.searchParams.get('name') || 'Android Phone').slice(0, 48),
+            streamUrl: '/api/mirror/stream?pin=' + encodeURIComponent(pin),
+            audioUrl: '/api/mirror/audio-stream?pin=' + encodeURIComponent(pin),
+            hasAudio: true, sampleRate: ch.sr, channels: ch.ch,
+          });
+        }
+        const header = Buffer.from('--aircastframe\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: ' + frame.length + '\\r\\n\\r\\n');
+        const tail = Buffer.from('\\r\\n');
+        for (const lr of Array.from(ch.listeners)) {
+          try { lr.write(header); lr.write(frame); lr.write(tail); } catch { ch.listeners.delete(lr); }
+        }
+        sendJson(res, 200, { ok: true });
+      } catch { sendJson(res, 400, { error: 'Bad frame' }); }
+      return;
+    }
+
+    if (p === '/api/mirror/audio' && req.method === 'POST') {
+      const pin = normPin(parsed.searchParams.get('pin'));
+      if (!pin) { sendJson(res, 400, { error: 'Invalid PIN' }); return; }
+      try {
+        const chunk = await readBody(req, 512 * 1024);
+        const until = stoppedUntil.get(pin);
+        if (until && Date.now() < until) { sendJson(res, 410, { ok: false, stopped: true }); return; }
+        const srRaw = Number(parsed.searchParams.get('sr'));
+        const chRaw = Number(parsed.searchParams.get('ch'));
+        const sr = [48000, 44100, 24000, 16000].includes(srRaw) ? srRaw : 44100;
+        const channels = chRaw === 1 ? 1 : 2;
+        const ch = getCh(pin);
+        const was = ch.audioActive;
+        ch.audioActive = true; ch.sr = sr; ch.ch = channels;
+        if (!was) {
+          const room = rooms.get(pin);
+          sendWs(room?.receiver, {
+            type: 'mirror:audio-started', pin,
+            audioUrl: '/api/mirror/audio-stream?pin=' + encodeURIComponent(pin) + '&sr=' + sr + '&ch=' + channels,
+            sampleRate: sr, channels,
+          });
+        }
+        for (const lr of Array.from(ch.audioListeners)) {
+          try { lr.write(chunk); } catch { ch.audioListeners.delete(lr); }
+        }
+        sendJson(res, 200, { ok: true });
+      } catch { sendJson(res, 400, { error: 'Bad audio' }); }
+      return;
+    }
+
+    if (p === '/api/mirror/stream') {
+      const pin = normPin(parsed.searchParams.get('pin'));
+      if (!pin) { sendJson(res, 400, { error: 'Invalid PIN' }); return; }
+      const ch = getCh(pin);
+      req.socket.setNoDelay(true);
+      res.writeHead(200, {
+        'Content-Type': 'multipart/x-mixed-replace; boundary=aircastframe',
+        'Cache-Control': 'no-store, no-cache',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      });
+      ch.listeners.add(res);
+      if (ch.latestFrame) {
+        try {
+          res.write('--aircastframe\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: ' + ch.latestFrame.length + '\\r\\n\\r\\n');
+          res.write(ch.latestFrame);
+          res.write('\\r\\n');
+        } catch {}
+      }
+      req.on('close', () => ch.listeners.delete(res));
+      return;
+    }
+
+    if (p === '/api/mirror/audio-stream') {
+      const pin = normPin(parsed.searchParams.get('pin'));
+      if (!pin) { sendJson(res, 400, { error: 'Invalid PIN' }); return; }
+      const ch = getCh(pin);
+      req.socket.setNoDelay(true);
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store, no-cache',
+        Connection: 'keep-alive',
+        'X-Audio-Sample-Rate': String(ch.sr),
+        'X-Audio-Channels': String(ch.ch),
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'X-Audio-Sample-Rate, X-Audio-Channels',
+      });
+      res.flushHeaders?.();
+      ch.audioListeners.add(res);
+      req.on('close', () => ch.audioListeners.delete(res));
+      return;
+    }
+
+    if (p === '/api/mirror/stop') {
+      const pin = normPin(parsed.searchParams.get('pin'));
+      if (pin) {
+        if (parsed.searchParams.get('by') === 'receiver') stoppedUntil.set(pin, Date.now() + 2500);
+        else stoppedUntil.delete(pin);
+        const ch = mirrorChannels.get(pin);
+        if (ch) {
+          for (const lr of ch.listeners) { try { lr.end(); } catch {} }
+          for (const lr of ch.audioListeners) { try { lr.end(); } catch {} }
+          mirrorChannels.delete(pin);
+        }
+        sendWs(rooms.get(pin)?.receiver, { type: 'mirror:stopped', pin });
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Serve bundled SPA static assets
+    let rel = decodeURIComponent(p).replace(/^\\/+/, '');
+    if (!rel) rel = 'index.html';
+    if (rel.includes('..') || rel.includes('\\\\')) { res.writeHead(403); res.end('Forbidden'); return; }
+    let filePath = path.join(WWW_DIR, rel);
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      if (!path.extname(rel)) filePath = path.join(WWW_DIR, 'index.html');
+    }
+    if (!fs.existsSync(filePath)) { res.writeHead(404); res.end('Not found'); return; }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    });
+    fs.createReadStream(filePath).pipe(res);
+  });
+
+  server.on('upgrade', (req, sock) => {
+    const p = (req.url || '').split('?')[0];
+    if (p !== '/ws' || !req.headers['sec-websocket-key']) { sock.destroy(); return; }
+    const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + WS_GUID).digest('base64');
+    sock.write(
+      'HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n'
+    );
+    clients.add(sock);
+    broadcastRooms();
+
+    let buf = Buffer.alloc(0);
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0] & 0x0f;
+        const masked = (buf[1] & 0x80) !== 0;
+        let len = buf[1] & 0x7f;
+        let offset = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        const maskLen = masked ? 4 : 0;
+        if (buf.length < offset + maskLen + len) return;
+        const mask = masked ? buf.subarray(offset, offset + 4) : null;
+        const data = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + len));
+        if (mask) for (let i = 0; i < data.length; i++) data[i] ^= mask[i % 4];
+        buf = buf.subarray(offset + maskLen + len);
+
+        if (opcode === 0x8) { sock.end(); return; }
+        if (opcode === 0x9) { sock.write(Buffer.from([0x8a, 0x00])); continue; }
+        if (opcode !== 0x1) continue;
+
+        let msg;
+        try { msg = JSON.parse(data.toString('utf8')); } catch { continue; }
+        const t = msg.type;
+        if (t === 'room:register') {
+          const pin = normPin(msg.pin);
+          if (!pin) continue;
+          rooms.set(pin, {
+            pin, name: String(msg.name || 'PC').slice(0, 48), receiver: sock, sender: null,
+            createdAt: Date.now(), deviceType: String(msg.deviceType || 'computer').slice(0, 16),
+          });
+          meta.set(sock, { pin, role: 'receiver' });
+          sendWs(sock, { type: 'room:registered', pin });
+          broadcastRooms();
+        } else if (t === 'room:join') {
+          const pin = normPin(msg.pin);
+          const room = rooms.get(pin);
+          if (!room || room.receiver.destroyed) { sendWs(sock, { type: 'room:not-found', pin }); continue; }
+          room.sender = sock;
+          meta.set(sock, { pin, role: 'sender' });
+          sendWs(sock, { type: 'room:joined', pin, receiverName: room.name });
+          sendWs(room.receiver, { type: 'peer:joined', role: 'sender', name: String(msg.name || 'Sender').slice(0, 48), pin });
+          broadcastRooms();
+        } else if (t === 'signal:offer' || t === 'signal:answer' || t === 'signal:ice') {
+          const m = meta.get(sock); if (!m) continue;
+          const room = rooms.get(m.pin); if (!room) continue;
+          sendWs(m.role === 'sender' ? room.receiver : room.sender, {
+            type: t, pin: m.pin, payload: msg.payload, senderName: msg.senderName,
+          });
+        } else if (t === 'room:leave') {
+          const m = meta.get(sock); if (!m) continue;
+          const room = rooms.get(m.pin);
+          if (room) {
+            if (m.role === 'sender' && room.sender === sock) { room.sender = null; sendWs(room.receiver, { type: 'peer:left', role: 'sender', pin: m.pin }); }
+            else if (m.role === 'receiver' && room.receiver === sock) { sendWs(room.sender, { type: 'peer:left', role: 'receiver', pin: m.pin }); rooms.delete(m.pin); }
+            broadcastRooms();
+          }
+        } else if (t === 'ping') {
+          sendWs(sock, { type: 'pong', ts: Date.now() });
+        }
+      }
+    });
+
+    sock.on('close', () => {
+      clients.delete(sock);
+      const m = meta.get(sock); if (!m) return;
+      const room = rooms.get(m.pin); if (!room) return;
+      if (m.role === 'receiver' && room.receiver === sock) {
+        sendWs(room.sender, { type: 'peer:left', role: 'receiver', pin: m.pin });
+        rooms.delete(m.pin);
+      } else if (m.role === 'sender' && room.sender === sock) {
+        room.sender = null;
+        sendWs(room.receiver, { type: 'peer:left', role: 'sender', pin: m.pin });
+      }
+      broadcastRooms();
+    });
+  });
+
+  return server;
+}
+
+function listenNext(idx) {
+  if (idx >= PORTS.length) {
+    console.error('No free port found.');
+    process.exit(1);
+  }
+  const port = PORTS[idx];
+  const srv = createServer();
+  srv.on('error', () => listenNext(idx + 1));
+  srv.listen(port, '0.0.0.0', () => {
+    console.log('');
+    console.log('====================================================');
+    console.log('  AirCast TV Offline Local Server is RUNNING!');
+    console.log('  PC App:  http://127.0.0.1:' + port);
+    for (const ip of getIps()) {
+      console.log('  LAN/USB: http://' + ip + ':' + port);
+    }
+    console.log('====================================================');
+    console.log('');
+  });
+}
+
+listenNext(0);
+`;
+}
+
+export async function buildDesktopUsbLauncherZip(
+  rawOrigin?: string,
+  rootDir?: string
+): Promise<{
   buffer: Buffer;
   filename: string;
 }> {
-  const appOrigin = sanitizeOrigin(rawOrigin);
+  const customOrigin = sanitizeOptionalOrigin(rawOrigin);
   const zip = new JSZip();
+
+  // Always embed the standalone zero-dependency HTML app (opens directly with ZERO 404, ZERO internet, ZERO Node!)
+  zip.file('AirCast-PC-App.html', buildStandalonePcHtml(customOrigin));
+
+  // Embed zero-dependency local Node.js server + bundled dist/ SPA when available
+  const resolvedRoot = rootDir || process.cwd();
+  const distDir = path.join(resolvedRoot, 'dist');
+  const hasBundledWww = fs.existsSync(path.join(distDir, 'index.html'));
+  if (hasBundledWww) {
+    zip.file('aircast-pc-server.mjs', buildLocalNodeServerMjs());
+    const addDistRecursive = (srcDir: string, targetPrefix: string) => {
+      for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+        const full = path.join(srcDir, entry.name);
+        const rel = `${targetPrefix}/${entry.name}`;
+        if (entry.isDirectory()) {
+          // Skip screenshot attachments folder & keep ZIP tiny
+          if (rel.includes('assets/aistudio')) continue;
+          addDistRecursive(full, rel);
+        } else if (entry.isFile()) {
+          if (entry.name.toLowerCase().endsWith('.zip')) continue;
+          zip.file(rel, fs.readFileSync(full));
+        }
+      }
+    };
+    addDistRecursive(distDir, 'www');
+  }
 
   const windowsBat = `@echo off
 chcp 65001 >nul
 title AirCast TV Offline - PC ^& USB Plug-and-Play
-set "APP_URL=${appOrigin}"
-set "USB_PORT=3001"
-set "DEVICE_PORT=3000"
+set "SCRIPT_DIR=%~dp0"
+set "APP_HTML=%SCRIPT_DIR%AirCast-PC-App.html"
+set "LOCAL_URL=http://127.0.0.1:3000/"
 
 echo.
 echo ================================================================
-echo   AirCast TV Offline - Computer ^& USB Plug-and-Play Launcher
+echo   AirCast TV Offline - Computer ^& USB Plug-and-Play (Offline)
 echo ================================================================
 echo.
 
-:: Locate Edge or Chrome for standalone app window mode
+:: Locate Edge or Chrome for standalone desktop app window mode
 set "BROWSER="
 if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"
 if not defined BROWSER if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"
 if not defined BROWSER if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
 if not defined BROWSER if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"
 
+:: Start bundled local offline server if Node.js is installed
+set "OPEN_TARGET=%APP_HTML%"
+if exist "%SCRIPT_DIR%aircast-pc-server.mjs" if exist "%SCRIPT_DIR%www\\index.html" (
+  where node >nul 2>nul
+  if not errorlevel 1 (
+    echo [OK] Starting local offline AirCast server on http://127.0.0.1:3000 ...
+    start "AirCast Local Server" /MIN node "%SCRIPT_DIR%aircast-pc-server.mjs"
+    timeout /t 1 /nobreak >nul
+    set "OPEN_TARGET=%LOCAL_URL%"
+  )
+)
+
 :: Check for ADB (bundled in same folder or on PATH)
 set "ADB_BIN="
-if exist "%~dp0adb.exe" set "ADB_BIN=%~dp0adb.exe"
-if not defined ADB_BIN if exist "%~dp0platform-tools\\adb.exe" set "ADB_BIN=%~dp0platform-tools\\adb.exe"
+if exist "%SCRIPT_DIR%adb.exe" set "ADB_BIN=%SCRIPT_DIR%adb.exe"
+if not defined ADB_BIN if exist "%SCRIPT_DIR%platform-tools\\adb.exe" set "ADB_BIN=%SCRIPT_DIR%platform-tools\\adb.exe"
 if not defined ADB_BIN (
   where adb >nul 2>nul
   if not errorlevel 1 set "ADB_BIN=adb"
@@ -54,31 +787,25 @@ if not defined ADB_BIN (
 
 if defined ADB_BIN (
   echo [OK] ADB found - starting automatic USB Plug-and-Play watcher...
-  echo      Plug in your Android phone or tablet via USB cable anytime.
-  echo.
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0AirCast-USB-AutoWatch.ps1" -AdbPath "%ADB_BIN%" -AppUrl "%APP_URL%" -BrowserPath "%BROWSER%"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%AirCast-USB-AutoWatch.ps1" -AdbPath "%ADB_BIN%" -FallbackTarget "%OPEN_TARGET%" -BrowserPath "%BROWSER%"
   goto :eof
 )
 
-echo [INFO] Opening AirCast as a standalone desktop app window...
-echo        Tip: For USB with NO extra tools, plug in USB and turn ON
-echo        "USB Tethering" on your phone/tablet Settings.
-echo.
+echo [OK] Opening AirCast offline PC app window...
 if defined BROWSER (
-  start "" "%BROWSER%" --app="%APP_URL%" --window-size=1280,760
+  start "" "%BROWSER%" --app="%OPEN_TARGET%" --window-size=1280,760
 ) else (
-  start "" "%APP_URL%"
+  start "" "%OPEN_TARGET%"
 )
-echo [INFO] To enable automatic zero-tap USB detection (ADB):
-echo        Download Android Platform Tools and place adb.exe next to this file,
-echo        then double-click AirCast-USB-Windows.bat again.
 echo.
-pause
+echo [USB Tip] Plug USB cable phone/tablet to PC and turn ON "USB Tethering",
+echo           or place adb.exe next to this file for auto plug-and-play.
+echo.
 `;
 
   const windowsPs1 = `param(
   [string]$AdbPath = "adb",
-  [string]$AppUrl = "${appOrigin}",
+  [string]$FallbackTarget = "",
   [string]$BrowserPath = ""
 )
 
@@ -87,11 +814,12 @@ $connectedSerials = @{}
 $usbPort = 3001
 $devicePort = 3000
 
-function Open-AirCastWindow([string]$url) {
+function Open-AirCastWindow([string]$target) {
+  if (-not $target) { return }
   if ($BrowserPath -and (Test-Path $BrowserPath)) {
-    Start-Process -FilePath $BrowserPath -ArgumentList @("--app=$url", "--window-size=1280,760")
+    Start-Process -FilePath $BrowserPath -ArgumentList @("--app=$target", "--window-size=1280,760")
   } else {
-    Start-Process $url
+    Start-Process $target
   }
 }
 
@@ -99,10 +827,9 @@ Write-Host "Watching USB ports for Android phone / tablet..." -ForegroundColor C
 Write-Host "Press Ctrl+C to stop." -ForegroundColor DarkGray
 Write-Host ""
 
-# Open main desktop app window if no USB device is already connected
 $initialLines = & $AdbPath devices | Select-Object -Skip 1 | Where-Object { $_ -match "\\tdevice$" }
-if (-not $initialLines) {
-  Open-AirCastWindow $AppUrl
+if (-not $initialLines -and $FallbackTarget) {
+  Open-AirCastWindow $FallbackTarget
 }
 
 while ($true) {
@@ -132,22 +859,10 @@ while ($true) {
 
   const shortcutBat = `@echo off
 chcp 65001 >nul
-set "APP_URL=${appOrigin}"
+set "TARGET=%~dp0AirCast-USB-Windows.bat"
 set "SHORTCUT=%USERPROFILE%\\Desktop\\AirCast TV Offline.lnk"
-set "TARGET="
-if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set "TARGET=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"
-if not defined TARGET if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set "TARGET=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"
-if not defined TARGET if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "TARGET=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
-if not defined TARGET if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "TARGET=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"
 
-if not defined TARGET (
-  echo Chrome or Edge not found. Opening in default browser...
-  start "" "%APP_URL%"
-  pause
-  exit /b
-)
-
-powershell -NoProfile -Command "$s=(New-Object -COM WScript.Shell).CreateShortcut('%SHORTCUT%'); $s.TargetPath='%TARGET%'; $s.Arguments='--app=%APP_URL% --window-size=1280,760'; $s.Description='AirCast TV Offline'; $s.Save()"
+powershell -NoProfile -Command "$s=(New-Object -COM WScript.Shell).CreateShortcut('%SHORTCUT%'); $s.TargetPath='%TARGET%'; $s.WorkingDirectory='%~dp0'; $s.Description='AirCast TV Offline (PC & USB)'; $s.Save()"
 echo [OK] Created Desktop shortcut: AirCast TV Offline
 pause
 `;
@@ -155,37 +870,47 @@ pause
   const unixSh = `#!/usr/bin/env bash
 set -e
 
-APP_URL="${appOrigin}"
 USB_PORT="3001"
 DEVICE_PORT="3000"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+OPEN_TARGET="$SCRIPT_DIR/AirCast-PC-App.html"
 
 open_app_window() {
-  local url="$1"
+  local target="$1"
   if [[ "$OSTYPE" == "darwin"* ]]; then
     if [ -d "/Applications/Google Chrome.app" ]; then
-      open -na "Google Chrome" --args --app="$url" --window-size=1280,760
+      open -na "Google Chrome" --args --app="$target" --window-size=1280,760
       return
     fi
     if [ -d "/Applications/Microsoft Edge.app" ]; then
-      open -na "Microsoft Edge" --args --app="$url" --window-size=1280,760
+      open -na "Microsoft Edge" --args --app="$target" --window-size=1280,760
       return
     fi
-    open "$url"
+    open "$target"
   else
     for bin in google-chrome chromium chromium-browser microsoft-edge; do
       if command -v "$bin" >/dev/null 2>&1; then
-        nohup "$bin" --app="$url" --window-size=1280,760 >/dev/null 2>&1 &
+        nohup "$bin" --app="$target" --window-size=1280,760 >/dev/null 2>&1 &
         return
       fi
     done
     if command -v xdg-open >/dev/null 2>&1; then
-      xdg-open "$url" >/dev/null 2>&1 &
+      xdg-open "$target" >/dev/null 2>&1 &
     else
-      echo "Open this URL in your browser: $url"
+      echo "Open this file/URL in your browser: $target"
     fi
   fi
 }
+
+# Start bundled local offline server if Node.js is available
+SERVER_PID=""
+if [ -f "$SCRIPT_DIR/aircast-pc-server.mjs" ] && [ -d "$SCRIPT_DIR/www" ] && command -v node >/dev/null 2>&1; then
+  node "$SCRIPT_DIR/aircast-pc-server.mjs" &
+  SERVER_PID=$!
+  trap 'if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; fi' EXIT
+  sleep 1
+  OPEN_TARGET="http://127.0.0.1:3000/"
+fi
 
 ADB_BIN=""
 if [ -x "$SCRIPT_DIR/adb" ]; then
@@ -196,31 +921,26 @@ elif command -v adb >/dev/null 2>&1; then
   ADB_BIN="$(command -v adb)"
 fi
 
-echo "================================================================"
-echo "  AirCast TV Offline - Computer & USB Plug-and-Play Launcher"
-echo "================================================================"
-echo ""
-
 if [ -z "$ADB_BIN" ]; then
-  echo "[INFO] Opening AirCast desktop app window..."
-  echo "       USB without ADB: plug in USB cable and turn ON USB Tethering."
-  open_app_window "$APP_URL"
+  echo "[OK] Opening AirCast offline PC app window..."
+  open_app_window "$OPEN_TARGET"
+  if [ -n "$SERVER_PID" ]; then
+    wait "$SERVER_PID"
+  fi
   exit 0
 fi
 
 echo "[OK] ADB found - watching USB ports for Android phone / tablet..."
-echo "     Press Ctrl+C to stop."
 SEEN=""
-
 if ! "$ADB_BIN" devices | tail -n +2 | grep -q $'\\tdevice$'; then
-  open_app_window "$APP_URL"
+  open_app_window "$OPEN_TARGET"
 fi
 
 while true; do
   CURRENT="$("$ADB_BIN" devices | tail -n +2 | awk '$2=="device"{print $1}')"
   for serial in $CURRENT; do
     if ! echo " $SEEN " | grep -q " $serial "; then
-      echo "[USB CONNECTED] $serial -> forwarding port $USB_PORT to $DEVICE_PORT"
+      echo "[USB CONNECTED] $serial -> forwarding $USB_PORT -> $DEVICE_PORT"
       "$ADB_BIN" -s "$serial" forward "tcp:$USB_PORT" "tcp:$DEVICE_PORT" >/dev/null 2>&1 || true
       "$ADB_BIN" -s "$serial" shell am start -n "com.aircast.tv.offline/.MainActivity" >/dev/null 2>&1 || true
       sleep 1
@@ -232,44 +952,32 @@ while true; do
 done
 `;
 
-  const readme = `AirCast TV Offline — កម្មវិធីកុំព្យូទ័រ និង USB ដោតដំណើរការភ្លាម (Plug & Play)
-================================================================================
+  const readme = `AirCast TV Offline — កម្មវិធីកុំព្យូទ័រ និង USB (ដំណើរការ 100% មិនបាច់អ៊ីនធឺណិត)
+====================================================================================
 
-1) ដំឡើងជាកម្មវិធីលើកុំព្យូទ័រ / Browser (Windows, macOS, Linux)
-----------------------------------------------------------------
-- វិធីងាយបំផុត (Browser / PWA):
-  បើកតំណ ${appOrigin} ក្នុង Chrome ឬ Edge -> ចុចប៊ូតុង "ដំឡើងលើកុំព្យូទ័រ / Browser"
-  (ឬរូប Install នៅចុងរបា URL)។
-- វិធីបង្កើត Shortcut លើ Desktop (Windows):
-  ចុច 2 ដងលើ "Install-Desktop-Shortcut-Windows.bat"។
+1) ចាប់ផ្តើមលើកុំព្យូទ័រ (Windows)
+----------------------------------
+- ពន្លា (Extract) ថត ZIP នេះជាមុនសិន។
+- ចុច 2 ដងលើ "AirCast-USB-Windows.bat"
+  (ឬចុច "Install-Desktop-Shortcut-Windows.bat" ដើម្បីបង្កើត Shortcut លើ Desktop)។
+- កម្មវិធីនឹងបើកភ្លាមៗ — មិនមាន Error 404 ទៀតទេ!
 
-2) វិធីប្រើ USB ដោតដំណើរការភ្លាម — មិនចាំបាច់ Wi-Fi ឬ ADB (ងាយបំផុត!)
----------------------------------------------------------------------
-- ដោតខ្សែ USB ពីទូរសព្ទ ឬ Tablet ទៅកុំព្យូទ័រ (ឬ Android TV/Box)។
+2) វិធីប្រើ USB ដោតដំណើរការ (ងាយបំផុត មិនបាច់ ADB ឬ Wi-Fi)
+-----------------------------------------------------------
+- ដោតខ្សែ USB ពីទូរសព្ទ/Tablet ទៅកុំព្យូទ័រ។
 - លើទូរសព្ទ/Tablet៖ បើក Settings -> Hotspot & Tethering -> បើក "USB Tethering"។
-- បើកកម្មវិធី AirCast ទាំងពីរឧបករណ៍ — ភ្ជាប់គ្នាផ្ទាល់តាមខ្សែ USB លឿនបំផុត (1–3ms)។
+- បើកកម្មវិធី AirCast លើទូរសព្ទ រួចចុចប៊ូតុង "PC USB" ដើម្បីមើល IP (ឧ. 192.168.42.129:3000)។
+- វាយ IP នោះចូលលើកុំព្យូទ័រ រួចចុច "ភ្ជាប់"។
 
-3) វិធី USB Plug-and-Play ស្វ័យប្រវត្តិ (គ្រាន់តែដោត -> បើកភ្លាម)
-------------------------------------------------------------------
-- លើទូរសព្ទ/Tablet (ធ្វើតែម្តង)៖
-  1. ដំឡើង AirCast TV Offline APK
-  2. បើក Developer Options -> USB Debugging
-- លើកុំព្យូទ័រ៖
-  1. ដាក់ adb.exe (ពី Android SDK Platform-Tools) នៅក្នុងថតដូចគ្នានឹងឯកសារនេះ (ឬដំឡើងលើ PATH)
-  2. Windows: ចុច 2 ដងលើ "AirCast-USB-Windows.bat"
-     macOS / Linux: រត់ "chmod +x AirCast-USB-Mac-Linux.sh && ./AirCast-USB-Mac-Linux.sh"
-  3. ពេលដោតខ្សែ USB ភ្លាម កម្មវិធីនឹងភ្ជាប់ http://127.0.0.1:3001 ដោយស្វ័យប្រវត្តិ!
+3) វិធី USB Plug-and-Play ស្វ័យប្រវត្តិ (ADB)
+-----------------------------------------------
+- បើក Developer Options -> USB Debugging លើទូរសព្ទ/Tablet។
+- ដាក់ adb.exe ក្នុងថតដូចគ្នានឹង AirCast-USB-Windows.bat។
+- គ្រាន់តែដោតខ្សែ USB ភ្លាម កុំព្យូទ័រនឹងបើក http://127.0.0.1:3001/?usb=1 ដោយស្វ័យប្រវត្តិ!
 
-ENGLISH SUMMARY
----------------
-1. Browser/Desktop App: Open ${appOrigin} in Chrome/Edge and click Install App,
-   or run Install-Desktop-Shortcut-Windows.bat on Windows.
-2. USB Zero-Setup (no Wi-Fi, no ADB): Plug USB cable phone/tablet <-> PC and enable
-   "USB Tethering" in phone/tablet settings. Open AirCast on both devices.
-3. Auto Plug-and-Play USB (ADB): Enable USB Debugging once, install AirCast APK,
-   put adb in this folder (or PATH), and run AirCast-USB-Windows.bat or
-   AirCast-USB-Mac-Linux.sh. Plugging in USB auto-forwards port 3001 -> 3000 and
-   opens the direct USB session automatically.
+4) macOS / Linux
+----------------
+- រត់: chmod +x AirCast-USB-Mac-Linux.sh && ./AirCast-USB-Mac-Linux.sh
 `;
 
   zip.file('AirCast-USB-Windows.bat', windowsBat.replace(/\n/g, '\r\n'));

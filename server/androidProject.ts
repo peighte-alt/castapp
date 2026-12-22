@@ -3550,7 +3550,8 @@ dependencies {
 
   // Embed PC & USB Plug-and-Play Launcher ZIP directly in APK assets for 100% offline download on phone/tablet
   const { buffer: launcherZipBuffer } = await buildDesktopUsbLauncherZip(
-    config.launchMode === 'lan_server' && config.serverUrl ? config.serverUrl : undefined
+    config.launchMode === 'lan_server' && config.serverUrl ? config.serverUrl : undefined,
+    rootDir
   );
   zip.file('app/src/main/assets/www/AirCast-PC-USB-Launcher.zip', launcherZipBuffer);
 

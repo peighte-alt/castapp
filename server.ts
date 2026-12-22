@@ -169,7 +169,10 @@ app.get('/api/download/desktop-usb-launcher', async (req, res) => {
     const hostHeader = req.headers.host || `localhost:${PORT}`;
     const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
     const fallbackOrigin = `${proto}://${hostHeader}`;
-    const { buffer, filename } = await buildDesktopUsbLauncherZip(rawOrigin || fallbackOrigin);
+    const { buffer, filename } = await buildDesktopUsbLauncherZip(
+      rawOrigin || fallbackOrigin,
+      __dirname
+    );
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Content-Length', String(buffer.length));

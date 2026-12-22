@@ -1591,7 +1591,22 @@ export default function App() {
 
             <div className="ac-usb-steps">
               <div className="ac-usb-step-gap">{t.usbStep1}</div>
-              <div>{t.usbStep2}</div>
+              <div className="ac-usb-step-gap">{t.usbStep2}</div>
+              {(() => {
+                const bridgeIp = window.AndroidTVBridge?.getLocalIpAddress?.() || '';
+                const bridgePort = window.AndroidTVBridge?.getLocalServerPort?.() || 3000;
+                const localUrl = bridgeIp
+                  ? `http://${bridgeIp}:${bridgePort}`
+                  : networkInfo?.primaryOrigin && !networkInfo.primaryOrigin.includes('.run.app')
+                  ? networkInfo.primaryOrigin
+                  : '';
+                if (!localUrl) return null;
+                return (
+                  <div className="tabular-nums">
+                    <strong>IP:</strong> {localUrl}
+                  </div>
+                );
+              })()}
             </div>
 
             <div>
