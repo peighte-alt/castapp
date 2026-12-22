@@ -263,6 +263,95 @@ body,
   background-color: #3A3E47;
 }
 
+/* Subtle secondary row for USB Plug-and-Play & Computer/Browser Install */
+.ac-quick-row {
+  display: flex;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.ac-quick-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 12px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: #242833;
+  color: #CBD5E1;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ac-quick-btn:first-child {
+  margin-right: 10px;
+}
+
+.ac-quick-btn:hover {
+  background-color: #2D3240;
+  color: #FFFFFF;
+}
+
+.ac-quick-btn-active {
+  border-color: rgba(52, 211, 153, 0.55);
+  background-color: rgba(16, 185, 129, 0.16);
+  color: #6EE7B7;
+}
+
+.ac-usb-status {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background-color: #151820;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 13px;
+  color: #CBD5E1;
+}
+
+.ac-usb-status-on {
+  border-color: rgba(52, 211, 153, 0.45);
+  background-color: rgba(16, 185, 129, 0.12);
+  color: #A7F3D0;
+}
+
+.ac-usb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background-color: #64748B;
+  margin-right: 10px;
+  flex-shrink: 0;
+}
+
+.ac-usb-dot-on {
+  background-color: #34D399;
+}
+
+.ac-usb-steps {
+  margin: 0 0 14px 0;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background-color: #151820;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 13px;
+  line-height: 1.55;
+  color: #CBD5E1;
+}
+
+.ac-usb-steps strong {
+  color: #FFFFFF;
+}
+
+.ac-usb-step-gap {
+  margin-bottom: 8px;
+}
+
 /* =========================================================================
    TRUE FULL-VIEWPORT RECEIVER STAGE (works on ALL Android TV & Projectors!)
    ========================================================================= */

@@ -178,11 +178,15 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.UiModeManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -214,6 +218,10 @@ class MainActivity : ComponentActivity() {
     private var localServer: LocalLanServer? = null
     private var lanDiscovery: LanDiscovery? = null
     private var immersiveEnabled: Boolean = true
+    private var usbConnected: Boolean = false
+    private var usbTethering: Boolean = false
+    private var usbDeviceName: String = ""
+    private var usbReceiverRegistered: Boolean = false
     private val assetHost = "appassets.androidplatform.net"
     private val embeddedFallbackUrl = "https://appassets.androidplatform.net/assets/www/index.html${defaultReceiverQuery}"
     private val configuredServerUrl = "${configuredServerUrl}"
@@ -261,6 +269,7 @@ ${keepAwakeFlag}
         ScreenCaptureService.stateListener = { state, message ->
             runOnUiThread { dispatchNativeCastState(state, message) }
         }
+        registerUsbReceiver()
 
         val server = LocalLanServer(applicationContext, 3000)
         val serverStarted = try {
@@ -517,7 +526,89 @@ ${keepAwakeFlag}
         return immersiveEnabled
     }
 
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
+                "android.hardware.usb.action.USB_STATE" -> {
+                    val connected = intent.getBooleanExtra("connected", false)
+                    val rndis = intent.getBooleanExtra("rndis", false) ||
+                        intent.getBooleanExtra("ncm", false)
+                    usbConnected = connected
+                    usbTethering = rndis
+                    if (!connected && usbDeviceName == "PC USB") {
+                        usbDeviceName = ""
+                    } else if (connected && usbDeviceName.isEmpty()) {
+                        usbDeviceName = "PC USB"
+                    }
+                    dispatchUsbState()
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    usbConnected = true
+                    usbDeviceName = device?.productName?.takeIf { it.isNotBlank() }
+                        ?: device?.manufacturerName?.takeIf { it.isNotBlank() }
+                        ?: "USB Device"
+                    dispatchUsbState()
+                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    usbConnected = false
+                    usbTethering = false
+                    usbDeviceName = ""
+                    dispatchUsbState()
+                }
+            }
+        }
+    }
+
+    private fun registerUsbReceiver() {
+        if (usbReceiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction("android.hardware.usb.action.USB_STATE")
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(usbReceiver, filter)
+            }
+            usbReceiverRegistered = true
+        } catch (_: Throwable) {
+            // Safe fallback on restricted ROMs
+        }
+    }
+
+    private fun dispatchUsbState() {
+        val wv = webView ?: return
+        val detail = JSONObject()
+            .put("connected", usbConnected)
+            .put("tethering", usbTethering)
+            .put("deviceName", usbDeviceName)
+            .toString()
+        val js = "window.dispatchEvent(new CustomEvent('aircast:usb-state', { detail: \$detail }));"
+        runOnUiThread {
+            try {
+                wv.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     override fun onDestroy() {
+        if (usbReceiverRegistered) {
+            try {
+                unregisterReceiver(usbReceiver)
+            } catch (_: Throwable) {
+            }
+            usbReceiverRegistered = false
+        }
         ScreenCaptureService.stateListener = null
         webView?.destroy()
         webView = null
@@ -640,6 +731,38 @@ ${keepAwakeFlag}
         @JavascriptInterface
         fun toggleSystemBars(): Boolean {
             return activity.applyImmersiveFullscreen(!activity.immersiveEnabled)
+        }
+
+        @JavascriptInterface
+        fun isUsbConnected(): Boolean {
+            return activity.usbConnected
+        }
+
+        @JavascriptInterface
+        fun getUsbDeviceName(): String {
+            return activity.usbDeviceName
+        }
+
+        @JavascriptInterface
+        fun openUsbTetheringSettings(): Boolean {
+            return try {
+                val tetherIntent = Intent().apply {
+                    setClassName("com.android.settings", "com.android.settings.TetherSettings")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(tetherIntent)
+                true
+            } catch (_: Throwable) {
+                try {
+                    val wirelessFallback = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(wirelessFallback)
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
         }
 
         @JavascriptInterface

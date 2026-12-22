@@ -84,6 +84,9 @@ declare global {
       isImmersiveFullscreen?: () => boolean;
       setImmersiveFullscreen?: (enabled: boolean) => boolean;
       toggleSystemBars?: () => boolean;
+      isUsbConnected?: () => boolean;
+      getUsbDeviceName?: () => string;
+      openUsbTetheringSettings?: () => boolean;
       openSystemCastSettings?: () => boolean;
     };
   }

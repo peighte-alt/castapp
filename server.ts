@@ -11,6 +11,7 @@ import {
   sanitizeConfig,
   type AndroidProjectConfig,
 } from './server/androidProject.ts';
+import { buildDesktopUsbLauncherZip } from './server/usbLauncher.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -161,6 +162,24 @@ app.get('/api/download/standalone-html', (_req, res) => {
   res.sendFile(filePath);
 });
 
+// Download Computer / Browser App Launcher + USB Plug-and-Play Scripts (.ZIP)
+app.get('/api/download/desktop-usb-launcher', async (req, res) => {
+  try {
+    const rawOrigin = typeof req.query.origin === 'string' ? req.query.origin : undefined;
+    const hostHeader = req.headers.host || `localhost:${PORT}`;
+    const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+    const fallbackOrigin = `${proto}://${hostHeader}`;
+    const { buffer, filename } = await buildDesktopUsbLauncherZip(rawOrigin || fallbackOrigin);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.send(buffer);
+  } catch (err) {
+    console.error('Failed to generate desktop USB launcher ZIP:', err);
+    res.status(500).json({ error: 'Unable to package desktop USB launcher ZIP.' });
+  }
+});
+
 // Live MJPEG video + PCM16 audio relay for native Android MediaProjection casting
 interface MirrorChannel {
   active: boolean;
@@ -174,6 +193,7 @@ interface MirrorChannel {
 }
 
 const mirrorChannels = new Map<string, MirrorChannel>();
+const stoppedByReceiverUntil = new Map<string, number>();
 
 function getOrCreateMirrorChannel(pin: string): MirrorChannel {
   let ch = mirrorChannels.get(pin);
@@ -215,6 +235,13 @@ app.post(
       res.status(400).json({ error: 'Empty frame' });
       return;
     }
+
+    const pausedUntil = stoppedByReceiverUntil.get(pin);
+    if (pausedUntil && Date.now() < pausedUntil) {
+      res.status(410).json({ ok: false, stopped: true });
+      return;
+    }
+    stoppedByReceiverUntil.delete(pin);
 
     const senderName = String(req.query.name || 'Android Phone').trim().slice(0, 48) || 'Android Phone';
     const channel = getOrCreateMirrorChannel(pin);
@@ -260,6 +287,12 @@ app.post(
     const chunk = Buffer.isBuffer(req.body) ? req.body : null;
     if (!chunk || chunk.length === 0) {
       res.status(400).json({ error: 'Empty audio chunk' });
+      return;
+    }
+
+    const pausedUntil = stoppedByReceiverUntil.get(pin);
+    if (pausedUntil && Date.now() < pausedUntil) {
+      res.status(410).json({ ok: false, stopped: true });
       return;
     }
 
@@ -353,6 +386,11 @@ app.get('/api/mirror/audio-stream', (req, res) => {
 app.post('/api/mirror/stop', (req, res) => {
   const pin = normalizePin(req.query.pin);
   if (pin) {
+    if (req.query.by === 'receiver') {
+      stoppedByReceiverUntil.set(pin, Date.now() + 2500);
+    } else {
+      stoppedByReceiverUntil.delete(pin);
+    }
     const channel = mirrorChannels.get(pin);
     if (channel) {
       channel.active = false;

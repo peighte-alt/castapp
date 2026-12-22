@@ -10,11 +10,13 @@ import {
   Loader2,
   Maximize,
   Minimize,
+  MonitorDown,
   Power,
   Scaling,
   Smartphone,
   Tablet,
   Tv,
+  Usb,
   Volume2,
   VolumeX,
   X,
@@ -73,6 +75,24 @@ const COPY = {
     fullscreenOn: 'ពេញអេក្រង់',
     fullscreenOff: 'បង្ហាញរបាប្រព័ន្ធ',
     fullscreenUnsupported: 'ឧបករណ៍នេះកំពុងបង្ហាញពេញអេក្រង់រួចហើយ',
+    usbBtn: 'USB ដោតប្រើ',
+    pcInstallBtn: 'កុំព្យូទ័រ / Browser',
+    usbModalTitle: 'ភ្ជាប់តាម USB (ដោតដំណើរការ)',
+    usbConnected: (name: string) => `បានភ្ជាប់ USB: ${name}`,
+    usbTetherActive: 'USB Tethering កំពុងដំណើរការ — ល្បឿនលឿនបំផុត',
+    usbNotConnected: 'មិនទាន់មានខ្សែ USB ភ្ជាប់ទេ — សូមដោតខ្សែ USB',
+    usbCheckBtn: 'ស្វែងរក / ភ្ជាប់ USB ភ្លាម',
+    usbTetherBtn: 'បើក USB Tethering លើឧបករណ៍',
+    usbDownloadLauncher: 'ទាញយកកម្មវិធីកុំព្យូទ័រ & USB (.ZIP)',
+    usbStep1: '១. ងាយបំផុត (មិនបាច់ Wi-Fi): ដោតខ្សែ USB ពីទូរសព្ទ/Tablet ទៅកុំព្យូទ័រ រួចបើក "USB Tethering" — ភ្ជាប់ភ្លាម!',
+    usbStep2: '២. ដោតដំណើរការស្វ័យប្រវត្តិ (ADB): ទាញយក USB Launcher (.ZIP) ខាងក្រោម ដើម្បីដោតខ្សែភ្លាមបើកភ្លាម។',
+    usbDirectReady: 'រកឃើញឧបករណ៍ USB រួចរាល់ — កំពុងភ្ជាប់...',
+    usbDirectNotFound: 'ដោតខ្សែ USB រួចបើក USB Tethering ឬដំណើរការ USB Launcher លើកុំព្យូទ័រ',
+    usbDetectedToast: (name: string) => `បានដោត USB: ${name}`,
+    usbRemovedToast: 'បានដកខ្សែ USB',
+    pcGuideToast: 'ចុចរូប Install នៅចុងរបា URL ក្នុង Chrome/Edge ឬទាញយក .ZIP ខាងក្រោម',
+    iosInstallHint: 'លើ iPhone/iPad៖ ចុច Share → Add to Home Screen',
+    alreadyInstalled: 'បានដំឡើងជាកម្មវិធីរួចរាល់',
   },
   en: {
     title: 'Wireless Projection',
@@ -112,6 +132,24 @@ const COPY = {
     fullscreenOn: 'Fullscreen on',
     fullscreenOff: 'System bars shown',
     fullscreenUnsupported: 'Fullscreen already active',
+    usbBtn: 'USB Plug & Play',
+    pcInstallBtn: 'PC / Browser App',
+    usbModalTitle: 'USB Plug & Play',
+    usbConnected: (name: string) => `USB connected: ${name}`,
+    usbTetherActive: 'USB Tethering active — ultra-low latency',
+    usbNotConnected: 'No USB cable detected — plug in USB cable',
+    usbCheckBtn: 'Detect / Connect USB Now',
+    usbTetherBtn: 'Open USB Tethering Settings',
+    usbDownloadLauncher: 'Download PC & USB Launcher (.ZIP)',
+    usbStep1: '1. Zero-setup (no Wi-Fi): Plug USB cable phone/tablet to PC and turn ON "USB Tethering" — connects instantly.',
+    usbStep2: '2. Auto Plug & Play (ADB): Download the USB Launcher (.ZIP) below to auto-open on every USB plug-in.',
+    usbDirectReady: 'USB device ready — connecting...',
+    usbDirectNotFound: 'Plug in USB and enable USB Tethering or run the PC USB Launcher.',
+    usbDetectedToast: (name: string) => `USB connected: ${name}`,
+    usbRemovedToast: 'USB disconnected',
+    pcGuideToast: 'Click the Install icon in Chrome/Edge address bar or download the .ZIP below.',
+    iosInstallHint: 'On iPhone/iPad: tap Share → Add to Home Screen',
+    alreadyInstalled: 'App is already installed',
   },
 };
 
@@ -137,6 +175,29 @@ export default function App() {
   );
   const [draftName, setDraftName] = useState(deviceName);
   const [showHelp, setShowHelp] = useState(false);
+  const [showUsbPanel, setShowUsbPanel] = useState(false);
+  const [usbConnected, setUsbConnected] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('usb') === '1') return true;
+    try {
+      return Boolean(window.AndroidTVBridge?.isUsbConnected?.());
+    } catch {
+      return false;
+    }
+  });
+  const [usbTethering, setUsbTethering] = useState(false);
+  const [usbDeviceName, setUsbDeviceName] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('usb') === '1') return 'USB Direct';
+    try {
+      return window.AndroidTVBridge?.getUsbDeviceName?.() || '';
+    } catch {
+      return '';
+    }
+  });
+  const [downloadingUsbZip, setDownloadingUsbZip] = useState(false);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [udpPeers, setUdpPeers] = useState<DiscoveredPeer[]>([]);
   const [latestSignal, setLatestSignal] = useState<SignalMessage | null>(null);
@@ -195,7 +256,7 @@ export default function App() {
   const audioAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const { isInstallable, isInstalled, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isAndroidApp =
     typeof window !== 'undefined' && Boolean(window.AndroidTVBridge);
   const canNativeCast =
@@ -227,10 +288,87 @@ export default function App() {
     fetch('/api/network-info')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: NetworkInfo | null) => {
-        if (data) setNetworkInfo(data);
+        if (data) {
+          setNetworkInfo(data);
+          // Detect common USB tethering subnets automatically (Android RNDIS / Windows ICS / iOS USB)
+          const hasUsbSubnet = data.ips?.some(
+            (ip) =>
+              ip.startsWith('192.168.42.') ||
+              ip.startsWith('192.168.43.') ||
+              ip.startsWith('192.168.137.') ||
+              ip.startsWith('172.20.10.')
+          );
+          if (hasUsbSubnet) {
+            setUsbTethering(true);
+            setUsbConnected(true);
+          }
+        }
       })
       .catch(() => {});
   }, []);
+
+  // Listen for USB plug/unplug events from Android APK bridge & browser WebUSB
+  useEffect(() => {
+    const onNativeUsb = (event: Event) => {
+      const custom = event as CustomEvent<{
+        connected?: boolean;
+        tethering?: boolean;
+        deviceName?: string;
+      }>;
+      const connected = Boolean(custom.detail?.connected);
+      const tethering = Boolean(custom.detail?.tethering);
+      const name = custom.detail?.deviceName || 'USB Device';
+      setUsbConnected(connected);
+      setUsbTethering(tethering);
+      setUsbDeviceName(connected ? name : '');
+      showToast(connected ? t.usbDetectedToast(name) : t.usbRemovedToast, connected ? 'success' : 'info');
+    };
+    window.addEventListener('aircast:usb-state', onNativeUsb);
+
+    type WebUsbDevice = { productName?: string; manufacturerName?: string };
+    type WebUsbApi = {
+      getDevices: () => Promise<WebUsbDevice[]>;
+      requestDevice: (opts: { filters: Array<Record<string, unknown>> }) => Promise<WebUsbDevice>;
+      addEventListener: (name: string, fn: (e: { device?: WebUsbDevice }) => void) => void;
+      removeEventListener: (name: string, fn: (e: { device?: WebUsbDevice }) => void) => void;
+    };
+    const usbApi = (navigator as unknown as { usb?: WebUsbApi }).usb;
+
+    const onUsbConnect = (e: { device?: WebUsbDevice }) => {
+      const label = e.device?.productName || e.device?.manufacturerName || 'USB Device';
+      setUsbConnected(true);
+      setUsbDeviceName(label);
+      showToast(t.usbDetectedToast(label), 'success');
+    };
+    const onUsbDisconnect = () => {
+      setUsbConnected(false);
+      setUsbDeviceName('');
+      showToast(t.usbRemovedToast, 'info');
+    };
+
+    if (usbApi) {
+      usbApi
+        .getDevices()
+        .then((list) => {
+          if (list.length > 0) {
+            const label = list[0].productName || list[0].manufacturerName || 'USB Device';
+            setUsbConnected(true);
+            setUsbDeviceName(label);
+          }
+        })
+        .catch(() => {});
+      usbApi.addEventListener('connect', onUsbConnect);
+      usbApi.addEventListener('disconnect', onUsbDisconnect);
+    }
+
+    return () => {
+      window.removeEventListener('aircast:usb-state', onNativeUsb);
+      if (usbApi) {
+        usbApi.removeEventListener('connect', onUsbConnect);
+        usbApi.removeEventListener('disconnect', onUsbDisconnect);
+      }
+    };
+  }, [showToast, t.usbDetectedToast, t.usbRemovedToast]);
 
   // Announce this device on WebSocket signaling server
   useEffect(() => {
@@ -829,6 +967,95 @@ export default function App() {
     }
   };
 
+  const handleDownloadUsbLauncher = async () => {
+    setDownloadingUsbZip(true);
+    try {
+      const originParam = encodeURIComponent(window.location.origin);
+      const res = await fetch(`/api/download/desktop-usb-launcher?origin=${originParam}`);
+      if (!res.ok) throw new Error('download failed');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'AirCast-PC-USB-Launcher.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('AirCast-PC-USB-Launcher.zip', 'success');
+    } catch {
+      showToast('Download failed', 'error');
+    } finally {
+      setDownloadingUsbZip(false);
+    }
+  };
+
+  const handleInstallDesktopOrBrowser = async () => {
+    if (isInstalled) {
+      showToast(t.alreadyInstalled, 'success');
+      return;
+    }
+    if (isInstallable) {
+      const ok = await install();
+      if (ok) showToast(t.alreadyInstalled, 'success');
+      return;
+    }
+    if (isIOS) {
+      showToast(t.iosInstallHint, 'info');
+      return;
+    }
+    setShowUsbPanel(true);
+    showToast(t.pcGuideToast, 'info');
+  };
+
+  const handleDetectOrConnectUsb = async () => {
+    // 1. Inside Android APK -> jump straight to USB Tethering settings
+    if (window.AndroidTVBridge?.openUsbTetheringSettings) {
+      window.AndroidTVBridge.openUsbTetheringSettings();
+      return;
+    }
+
+    // 2. Try direct ADB-forwarded USB endpoint (http://127.0.0.1:3001) when desktop launcher is running
+    try {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 900);
+      const res = await fetch('http://127.0.0.1:3001/api/health', { signal: ctrl.signal });
+      window.clearTimeout(timer);
+      if (res.ok) {
+        setUsbConnected(true);
+        setUsbDeviceName('USB Direct (3001)');
+        showToast(t.usbDirectReady, 'success');
+        window.location.assign('http://127.0.0.1:3001/?usb=1');
+        return;
+      }
+    } catch {
+      // No local ADB bridge listening on 3001 yet
+    }
+
+    // 3. Try browser WebUSB picker (Chrome/Edge desktop & Android)
+    type WebUsbApi = {
+      requestDevice: (opts: { filters: Array<Record<string, unknown>> }) => Promise<{
+        productName?: string;
+        manufacturerName?: string;
+      }>;
+    };
+    const usbApi = (navigator as unknown as { usb?: WebUsbApi }).usb;
+    if (usbApi) {
+      try {
+        const device = await usbApi.requestDevice({ filters: [] });
+        const label = device.productName || device.manufacturerName || 'USB Device';
+        setUsbConnected(true);
+        setUsbDeviceName(label);
+        showToast(t.usbDetectedToast(label), 'success');
+        return;
+      } catch {
+        // User canceled picker or no device selected
+      }
+    }
+
+    showToast(t.usbDirectNotFound, 'info');
+  };
+
   const toggleFullscreen = () => {
     // Inside Android TV / phone APK -> toggle native Android immersive system bars!
     if (window.AndroidTVBridge?.toggleSystemBars) {
@@ -947,6 +1174,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (document.fullscreenElement) {
           document.exitFullscreen?.().catch(() => {});
+        } else if (showUsbPanel) {
+          setShowUsbPanel(false);
         } else if (showHelp) {
           setShowHelp(false);
         } else if (receiveMode !== 'idle') {
@@ -983,7 +1212,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showHelp, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
+  }, [showHelp, showUsbPanel, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
 
   useEffect(() => {
     return () => {
@@ -1278,7 +1507,111 @@ export default function App() {
               {t.help}
             </button>
           </div>
+
+          <div className="ac-quick-row">
+            <button
+              type="button"
+              onClick={() => setShowUsbPanel(true)}
+              className={`ac-quick-btn ${usbConnected ? 'ac-quick-btn-active' : ''}`}
+            >
+              <Usb className="ac-icon-sm" />
+              <span className="ac-tool-mode-text">
+                {usbConnected ? usbDeviceName || 'USB' : t.usbBtn}
+              </span>
+            </button>
+            {!isAndroidApp && (
+              <button
+                type="button"
+                onClick={handleInstallDesktopOrBrowser}
+                className="ac-quick-btn"
+              >
+                <MonitorDown className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-tool-mode-text">{t.pcInstallBtn}</span>
+              </button>
+            )}
+          </div>
         </main>
+      )}
+
+      {/* Minimal USB Plug-and-Play & Computer App Modal */}
+      {showUsbPanel && (
+        <div
+          className="ac-help-backdrop"
+          onClick={() => setShowUsbPanel(false)}
+        >
+          <div
+            className="ac-help-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="ac-help-header">
+              <h2 className="ac-help-title">{t.usbModalTitle}</h2>
+              <button
+                type="button"
+                onClick={() => setShowUsbPanel(false)}
+                aria-label={t.close}
+                className="ac-close-btn"
+              >
+                <X className="ac-icon-sm" />
+              </button>
+            </div>
+
+            <div className={`ac-usb-status ${usbConnected ? 'ac-usb-status-on' : ''}`}>
+              <span className={`ac-usb-dot ${usbConnected ? 'ac-usb-dot-on' : ''}`} />
+              <span>
+                {usbTethering
+                  ? t.usbTetherActive
+                  : usbConnected
+                  ? t.usbConnected(usbDeviceName || 'USB Device')
+                  : t.usbNotConnected}
+              </span>
+            </div>
+
+            <div className="ac-usb-steps">
+              <div className="ac-usb-step-gap">{t.usbStep1}</div>
+              <div>{t.usbStep2}</div>
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={handleDetectOrConnectUsb}
+                className="ac-sec-btn"
+              >
+                <Usb className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-btn-text-gap">
+                  {window.AndroidTVBridge?.openUsbTetheringSettings
+                    ? t.usbTetherBtn
+                    : t.usbCheckBtn}
+                </span>
+              </button>
+
+              {!isAndroidApp && !isInstalled && (
+                <button
+                  type="button"
+                  onClick={handleInstallDesktopOrBrowser}
+                  className="ac-sec-btn"
+                >
+                  <MonitorDown className="ac-icon-sm ac-icon-sky" />
+                  <span className="ac-btn-text-gap">{t.pcInstallBtn}</span>
+                </button>
+              )}
+
+              {!isAndroidApp && (
+                <button
+                  type="button"
+                  onClick={handleDownloadUsbLauncher}
+                  disabled={downloadingUsbZip}
+                  className="ac-sec-btn ac-sec-btn-muted"
+                >
+                  <Download className="ac-icon-sm ac-icon-sky" />
+                  <span className="ac-btn-text-gap">
+                    {downloadingUsbZip ? '...' : t.usbDownloadLauncher}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Minimal Help Modal */}
