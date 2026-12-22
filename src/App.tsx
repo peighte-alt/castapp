@@ -1,37 +1,161 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Globe, MonitorDown, Smartphone, Tv } from 'lucide-react';
-import { ReceiverView } from './components/ReceiverView';
-import { SenderView } from './components/SenderView';
-import { ApkBuilderView } from './components/ApkBuilderView';
-import { PWAInstallButton } from './components/PWAInstallButton';
-import { OfflineIndicator } from './components/OfflineIndicator';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Download,
+  ExternalLink,
+  Globe,
+  Laptop,
+  Loader2,
+  Maximize,
+  Power,
+  Smartphone,
+  Tablet,
+  Tv,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { useSignalingSocket, type SignalMessage } from './hooks/useSignalingSocket';
-import { copy } from './i18n/copy';
-import type { AppTab, Lang, NetworkInfo, ToastMessage } from './types/aircast';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import {
+  detectDeviceKind,
+  getDeviceKindLabel,
+  loadSavedReceiverName,
+  saveReceiverName,
+} from './utils/device';
+import { generatePin } from './utils/clipboard';
+import type { DiscoveredPeer, Lang, NetworkInfo, ToastMessage } from './types/aircast';
+
+const RTC_CONFIG: RTCConfiguration = { iceServers: [] };
+
+const COPY = {
+  km: {
+    title: 'បញ្ចាំងអេក្រង់ឥតខ្សែ',
+    searching: 'កំពុងស្វែងរកឧបករណ៍...',
+    foundMany: (n: number) => `រកឃើញ ${n} ឧបករណ៍ — ចុចដើម្បីបញ្ចាំង`,
+    connecting: (name: string) => `កំពុងភ្ជាប់ទៅ ${name}...`,
+    projecting: (name: string) => `កំពុងបញ្ចាំងទៅ ${name}`,
+    hint: 'ត្រូវប្រាកដថាឧបករណ៍ទាំងពីរភ្ជាប់ Wi-Fi តែមួយ និងបានបើកកម្មវិធីនេះ។',
+    cancel: 'បោះបង់',
+    stop: 'បញ្ឈប់',
+    help: 'ជំនួយ',
+    disconnect: 'ផ្តាច់',
+    helpTitle: 'ជំនួយ',
+    helpDesc:
+      'ដំឡើង ឬបើកកម្មវិធីនេះលើ Android TV, ទូរសព្ទ, Tablet ឬកុំព្យូទ័រ លើ Wi-Fi តែមួយ។ ឈ្មោះឧបករណ៍នឹងបង្ហាញដោយស្វ័យប្រវត្តិ — ចុចលើឈ្មោះដើម្បីបញ្ចាំងភ្លាម។',
+    thisDevice: 'ឈ្មោះឧបករណ៍នេះ',
+    save: 'រក្សាទុក',
+    systemCast: 'បើក Wireless Projection របស់ទូរសព្ទ',
+    installApp: 'ដំឡើង App',
+    downloadApk: 'ទាញយកគម្រោង APK (.ZIP)',
+    close: 'បិទ',
+    langSwitch: 'English',
+    unsupportedCast: 'សូមដំឡើង APK លើទូរសព្ទ ឬប្រើ Wireless Projection របស់ប្រព័ន្ធ',
+    receivingFrom: (name: string) => `កំពុងបង្ហាញពី ${name}`,
+    stoppedMsg: 'បានបញ្ឈប់ការបញ្ចាំង',
+  },
+  en: {
+    title: 'Wireless Projection',
+    searching: 'Searching for devices...',
+    foundMany: (n: number) => `${n} device${n === 1 ? '' : 's'} found — tap to cast`,
+    connecting: (name: string) => `Connecting to ${name}...`,
+    projecting: (name: string) => `Projecting to ${name}`,
+    hint: 'Make sure projection is open on the other device on the same Wi-Fi.',
+    cancel: 'Cancel',
+    stop: 'Stop',
+    help: 'Help',
+    disconnect: 'Disconnect',
+    helpTitle: 'Help',
+    helpDesc:
+      'Open this app on your Android TV, phone, tablet, or computer on the same Wi-Fi. Nearby devices appear automatically — tap a name to start mirroring.',
+    thisDevice: 'This device name',
+    save: 'Save',
+    systemCast: 'Open System Wireless Projection',
+    installApp: 'Install App',
+    downloadApk: 'Download APK Project (.ZIP)',
+    close: 'Close',
+    langSwitch: 'ភាសាខ្មែរ',
+    unsupportedCast: 'Install the APK on mobile or use system Wireless Projection to cast out.',
+    receivingFrom: (name: string) => `Mirroring from ${name}`,
+    stoppedMsg: 'Projection stopped',
+  },
+};
+
+function getDeviceIcon(type: string) {
+  switch (type) {
+    case 'tv':
+      return Tv;
+    case 'tablet':
+      return Tablet;
+    case 'phone':
+      return Smartphone;
+    default:
+      return Laptop;
+  }
+}
 
 export default function App() {
-  const [tab, setTab] = useState<AppTab>('receiver');
   const [lang, setLang] = useState<Lang>('km');
-  const [initialPin, setInitialPin] = useState('');
+  const [selfPin] = useState<string>(() => generatePin());
+  const [deviceKind] = useState(() => detectDeviceKind());
+  const [deviceName, setDeviceName] = useState<string>(() =>
+    loadSavedReceiverName(detectDeviceKind())
+  );
+  const [draftName, setDraftName] = useState(deviceName);
+  const [showHelp, setShowHelp] = useState(false);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
+  const [udpPeers, setUdpPeers] = useState<DiscoveredPeer[]>([]);
   const [latestSignal, setLatestSignal] = useState<SignalMessage | null>(null);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  // Parse URL params from scanned QR code (?mode=sender&pin=123-456)
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const modeParam = params.get('mode');
-    const pinParam = params.get('pin');
-    if (modeParam === 'sender') setTab('sender');
-    else if (modeParam === 'install') setTab('install');
-    if (pinParam) setInitialPin(pinParam);
+  // Sending state
+  const [castState, setCastState] = useState<'idle' | 'connecting' | 'casting'>('idle');
+  const [targetName, setTargetName] = useState('');
+  const [nativeCasting, setNativeCasting] = useState(false);
+
+  // Receiving state (auto fullscreen when another device casts here)
+  const [receiveMode, setReceiveMode] = useState<'idle' | 'webrtc' | 'mjpeg'>('idle');
+  const [receiveFrom, setReceiveFrom] = useState('');
+  const [mjpegUrl, setMjpegUrl] = useState('');
+  const [isMuted, setIsMuted] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const receiveVideoRef = useRef<HTMLVideoElement | null>(null);
+  const sendStreamRef = useRef<MediaStream | null>(null);
+  const sendPcRef = useRef<RTCPeerConnection | null>(null);
+  const receivePcRef = useRef<RTCPeerConnection | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const { isInstallable, isInstalled, install } = usePWAInstall();
+  const isAndroidApp =
+    typeof window !== 'undefined' && Boolean(window.AndroidTVBridge);
+  const canNativeCast =
+    typeof window !== 'undefined' &&
+    typeof window.AndroidTVBridge?.startNativeScreenCast === 'function';
+  const supportsDisplayMedia =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+
+  const t = COPY[lang];
+
+  const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
+    setToast({ id: Date.now(), text, tone });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
-  // Load real local LAN IP addresses from Express backend (skip inside embedded offline APK)
+  const handleSignal = useCallback((msg: SignalMessage) => {
+    if (msg.type === 'rooms:list') return;
+    setLatestSignal(msg);
+  }, []);
+
+  const { connected: wsConnected, rooms, send: sendSignal } =
+    useSignalingSocket(handleSignal);
+
+  // Fetch local network info when backed by Express or LocalLanServer
   useEffect(() => {
-    if (window.location.hostname === 'appassets.androidplatform.net') {
-      return;
-    }
+    if (window.location.hostname === 'appassets.androidplatform.net') return;
     fetch('/api/network-info')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: NetworkInfo | null) => {
@@ -40,184 +164,711 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const addToast = useCallback(
-    (text: string, tone: ToastMessage['tone'] = 'info') => {
-      const id = Date.now() + Math.floor(Math.random() * 1000);
-      setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== id));
-      }, 3400);
-    },
-    []
-  );
+  // Announce this device on WebSocket signaling server
+  useEffect(() => {
+    if (!wsConnected) return;
+    sendSignal({
+      type: 'room:register',
+      pin: selfPin,
+      name: deviceName,
+      deviceType: deviceKind,
+    });
+  }, [wsConnected, selfPin, deviceName, deviceKind, sendSignal]);
 
-  const handleSignalMessage = useCallback((msg: SignalMessage) => {
-    if (msg.type === 'rooms:list') return;
-    setLatestSignal(msg);
+  // Announce this device via UDP broadcast inside Android APK
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.AndroidTVBridge?.updateDiscoveryInfo?.(deviceName, deviceKind, selfPin);
+  }, [deviceName, deviceKind, selfPin]);
+
+  // Poll UDP-discovered peers every 1 second inside Android APK
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.AndroidTVBridge?.getDiscoveredPeersJson) {
+      return;
+    }
+    const poll = () => {
+      try {
+        const raw = window.AndroidTVBridge?.getDiscoveredPeersJson?.() || '[]';
+        const parsed = JSON.parse(raw) as Array<{
+          id: string;
+          name: string;
+          deviceType: string;
+          ip: string;
+          port: number;
+          pin: string;
+          serverUrl: string;
+        }>;
+        if (Array.isArray(parsed)) {
+          setUdpPeers(
+            parsed.map((p) => ({
+              id: p.id,
+              name: p.name,
+              deviceType: p.deviceType || 'tv',
+              ip: p.ip,
+              port: p.port,
+              pin: p.pin,
+              serverUrl: p.serverUrl,
+              source: 'udp' as const,
+            }))
+          );
+        }
+      } catch {
+        // ignore parse error
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
-  const { connected: wsConnected, rooms, send: sendSignal } =
-    useSignalingSocket(handleSignalMessage);
+  // Listen for native Android MediaProjection casting state events
+  useEffect(() => {
+    if (!canNativeCast) return;
+    if (window.AndroidTVBridge?.isNativeScreenCasting?.()) {
+      setNativeCasting(true);
+      setCastState('casting');
+    }
+    const onNativeState = (event: Event) => {
+      const custom = event as CustomEvent<{ state?: string; message?: string; pin?: string }>;
+      const st = custom.detail?.state || 'idle';
+      if (st === 'active') {
+        setNativeCasting(true);
+        setCastState('casting');
+      } else if (st === 'error') {
+        setNativeCasting(false);
+        setCastState('idle');
+        setTargetName('');
+        showToast(custom.detail?.message || t.stoppedMsg, 'error');
+      } else {
+        setNativeCasting(false);
+        setCastState('idle');
+        setTargetName('');
+      }
+    };
+    window.addEventListener('aircast:native-cast-state', onNativeState);
+    return () => window.removeEventListener('aircast:native-cast-state', onNativeState);
+  }, [canNativeCast, showToast, t.stoppedMsg]);
 
-  // Escape exits fullscreen cleanly on Android TV remote / keyboard
+  // Merge UDP-discovered peers + WebSocket rooms (exclude self)
+  const devices = useMemo<DiscoveredPeer[]>(() => {
+    const map = new Map<string, DiscoveredPeer>();
+    for (const peer of udpPeers) {
+      if (peer.pin && peer.pin === selfPin) continue;
+      map.set(peer.pin || peer.id, peer);
+    }
+    for (const room of rooms) {
+      if (room.pin === selfPin) continue;
+      if (!map.has(room.pin)) {
+        map.set(room.pin, {
+          id: `ws-${room.pin}`,
+          name: room.name,
+          deviceType: room.deviceType || 'tv',
+          pin: room.pin,
+          serverUrl:
+            networkInfo?.primaryOrigin && !networkInfo.primaryOrigin.includes('127.0.0.1')
+              ? networkInfo.primaryOrigin
+              : window.location.origin,
+          source: 'ws',
+          busy: room.busy,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [udpPeers, rooms, selfPin, networkInfo]);
+
+  const stopReceiving = useCallback(() => {
+    if (receivePcRef.current) {
+      receivePcRef.current.close();
+      receivePcRef.current = null;
+    }
+    if (receiveVideoRef.current) {
+      receiveVideoRef.current.srcObject = null;
+    }
+    if (receiveMode === 'mjpeg') {
+      fetch(`/api/mirror/stop?pin=${encodeURIComponent(selfPin)}`, { method: 'POST' }).catch(
+        () => {}
+      );
+    }
+    setMjpegUrl('');
+    setReceiveMode('idle');
+    setReceiveFrom('');
+  }, [receiveMode, selfPin]);
+
+  const stopCasting = useCallback(() => {
+    if (nativeCasting || window.AndroidTVBridge?.isNativeScreenCasting?.()) {
+      window.AndroidTVBridge?.stopNativeScreenCast?.();
+      setNativeCasting(false);
+    }
+    if (sendStreamRef.current) {
+      sendStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      sendStreamRef.current = null;
+    }
+    if (sendPcRef.current) {
+      sendPcRef.current.close();
+      sendPcRef.current = null;
+    }
+    setCastState('idle');
+    setTargetName('');
+    sendSignal({ type: 'room:leave' });
+  }, [nativeCasting, sendSignal]);
+
+  // Handle incoming WebSocket signaling for both sending and receiving
+  useEffect(() => {
+    if (!latestSignal) return;
+
+    // 1. Receiving native Android MJPEG stream
+    if (latestSignal.type === 'mirror:started') {
+      const senderLabel = latestSignal.senderName || 'Android Phone';
+      const streamPath =
+        (latestSignal as SignalMessage & { streamUrl?: string }).streamUrl ||
+        `/api/mirror/stream?pin=${encodeURIComponent(selfPin)}`;
+      const sep = streamPath.includes('?') ? '&' : '?';
+      setMjpegUrl(`${streamPath}${sep}t=${Date.now()}`);
+      setReceiveMode('mjpeg');
+      setReceiveFrom(senderLabel);
+      setShowHelp(false);
+      return;
+    }
+
+    if (latestSignal.type === 'mirror:stopped') {
+      setMjpegUrl('');
+      setReceiveMode('idle');
+      setReceiveFrom('');
+      return;
+    }
+
+    // 2. Receiving WebRTC Offer
+    if (latestSignal.type === 'signal:offer' && latestSignal.payload) {
+      const senderLabel = latestSignal.senderName || 'Device';
+      (async () => {
+        try {
+          if (receivePcRef.current) receivePcRef.current.close();
+          const pc = new RTCPeerConnection(RTC_CONFIG);
+          receivePcRef.current = pc;
+
+          pc.ontrack = (event) => {
+            if (receiveVideoRef.current && event.streams[0]) {
+              receiveVideoRef.current.srcObject = event.streams[0];
+              receiveVideoRef.current.play().catch(() => {});
+              setReceiveMode('webrtc');
+              setReceiveFrom(senderLabel);
+              setShowHelp(false);
+            }
+          };
+
+          pc.onicecandidate = (event) => {
+            if (event.candidate) {
+              sendSignal({ type: 'signal:ice', payload: event.candidate.toJSON() });
+            }
+          };
+
+          pc.onconnectionstatechange = () => {
+            if (
+              pc.connectionState === 'disconnected' ||
+              pc.connectionState === 'failed' ||
+              pc.connectionState === 'closed'
+            ) {
+              if (receivePcRef.current === pc) {
+                setReceiveMode('idle');
+                setReceiveFrom('');
+              }
+            }
+          };
+
+          await pc.setRemoteDescription(
+            new RTCSessionDescription(latestSignal.payload as RTCSessionDescriptionInit)
+          );
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendSignal({ type: 'signal:answer', payload: pc.localDescription });
+        } catch {
+          // ignore negotiation error
+        }
+      })();
+      return;
+    }
+
+    // 3. Sender joined receiver room -> send WebRTC Offer
+    if (latestSignal.type === 'room:joined') {
+      const stream = sendStreamRef.current;
+      if (!stream) return;
+      (async () => {
+        try {
+          if (sendPcRef.current) sendPcRef.current.close();
+          const pc = new RTCPeerConnection(RTC_CONFIG);
+          sendPcRef.current = pc;
+          stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+
+          pc.onicecandidate = (event) => {
+            if (event.candidate) {
+              sendSignal({ type: 'signal:ice', payload: event.candidate.toJSON() });
+            }
+          };
+
+          pc.onconnectionstatechange = () => {
+            if (pc.connectionState === 'connected') {
+              setCastState('casting');
+            } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+              stopCasting();
+            }
+          };
+
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          sendSignal({
+            type: 'signal:offer',
+            senderName: deviceName,
+            payload: pc.localDescription,
+          });
+        } catch {
+          stopCasting();
+        }
+      })();
+      return;
+    }
+
+    if (latestSignal.type === 'room:not-found') {
+      stopCasting();
+      showToast(t.stoppedMsg, 'warning');
+      return;
+    }
+
+    if (latestSignal.type === 'signal:answer' && latestSignal.payload && sendPcRef.current) {
+      sendPcRef.current
+        .setRemoteDescription(
+          new RTCSessionDescription(latestSignal.payload as RTCSessionDescriptionInit)
+        )
+        .catch(() => {});
+      return;
+    }
+
+    if (latestSignal.type === 'signal:ice' && latestSignal.payload) {
+      const candidate = new RTCIceCandidate(latestSignal.payload as RTCIceCandidateInit);
+      if (sendPcRef.current) sendPcRef.current.addIceCandidate(candidate).catch(() => {});
+      if (receivePcRef.current) receivePcRef.current.addIceCandidate(candidate).catch(() => {});
+      return;
+    }
+
+    if (latestSignal.type === 'peer:left') {
+      if (latestSignal.role === 'sender' && receiveMode === 'webrtc') {
+        stopReceiving();
+      } else if (latestSignal.role === 'receiver' && castState !== 'idle') {
+        stopCasting();
+      }
+    }
+  }, [
+    latestSignal,
+    selfPin,
+    deviceName,
+    receiveMode,
+    castState,
+    sendSignal,
+    stopCasting,
+    stopReceiving,
+    showToast,
+    t.stoppedMsg,
+  ]);
+
+  // One-tap project to any discovered device
+  const handleSelectDevice = async (peer: DiscoveredPeer) => {
+    setTargetName(peer.name);
+    setCastState('connecting');
+
+    // Inside Android APK -> real native MediaProjection directly to peer's LAN server!
+    if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
+      const serverUrl = peer.serverUrl || (peer.ip ? `http://${peer.ip}:${peer.port || 3000}` : window.location.origin);
+      const started = window.AndroidTVBridge.startNativeScreenCast(
+        serverUrl,
+        peer.pin,
+        deviceName,
+        'fast'
+      );
+      if (!started) {
+        setCastState('idle');
+        setTargetName('');
+        showToast(t.unsupportedCast, 'warning');
+      }
+      return;
+    }
+
+    // Browser / Computer -> getDisplayMedia + WebRTC direct to peer's PIN!
+    if (!supportsDisplayMedia) {
+      setCastState('idle');
+      setTargetName('');
+      showToast(t.unsupportedCast, 'warning');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+        audio: true,
+      });
+      sendStreamRef.current = stream;
+      const track = stream.getVideoTracks()[0];
+      if (track) track.onended = () => stopCasting();
+
+      if (!wsConnected) {
+        stopCasting();
+        showToast(t.unsupportedCast, 'warning');
+        return;
+      }
+
+      sendSignal({ type: 'room:join', pin: peer.pin, name: deviceName });
+    } catch {
+      stopCasting();
+    }
+  };
+
+  const handleCancelOrStop = () => {
+    if (castState !== 'idle' || nativeCasting) {
+      stopCasting();
+      return;
+    }
+    if (isAndroidApp && window.AndroidTVBridge?.closeApp) {
+      window.AndroidTVBridge.closeApp();
+      return;
+    }
+    setShowHelp(false);
+  };
+
+  const handleSaveName = () => {
+    const saved = saveReceiverName(draftName);
+    if (saved) {
+      setDeviceName(saved);
+      showToast(saved, 'success');
+    }
+  };
+
+  const handleDownloadApkZip = async () => {
+    setDownloadingZip(true);
+    try {
+      const res = await fetch('/api/download/android-tv-project', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appName: 'AirCast TV Offline',
+          packageId: 'com.aircast.tv.offline',
+          orientation: 'fullSensor',
+          keepScreenOn: true,
+          allowCleartextLan: true,
+          defaultReceiverMode: true,
+        }),
+      });
+      if (!res.ok) throw new Error('download failed');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'AirCast-TV-Offline-APK-Project.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      showToast('Download failed', 'error');
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
+  const toggleFullscreen = () => {
+    const el = stageRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      el.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && document.fullscreenElement) {
-        document.exitFullscreen?.().catch(() => {});
+      if (e.key === 'Escape') {
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        } else if (showHelp) {
+          setShowHelp(false);
+        } else if (receiveMode !== 'idle') {
+          stopReceiving();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showHelp, receiveMode, stopReceiving]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      sendPcRef.current?.close();
+      receivePcRef.current?.close();
+    };
   }, []);
 
-  const t = copy[lang];
+  const isReceiving = receiveMode !== 'idle';
+  const isCasting = castState === 'casting' || nativeCasting;
+  const isConnecting = castState === 'connecting';
 
-  const navItems: Array<{
-    id: AppTab;
-    label: string;
-    shortLabel: string;
-    icon: typeof Tv;
-  }> = [
-    {
-      id: 'receiver',
-      label: t.navReceiver,
-      shortLabel: lang === 'km' ? 'ទទួល' : 'Receive',
-      icon: Tv,
-    },
-    {
-      id: 'sender',
-      label: t.navSender,
-      shortLabel: lang === 'km' ? 'ផ្ញើ' : 'Cast',
-      icon: Smartphone,
-    },
-    {
-      id: 'install',
-      label: t.navInstall,
-      shortLabel: 'APK',
-      icon: MonitorDown,
-    },
-  ];
-
-  const toastToneClass: Record<ToastMessage['tone'], string> = {
-    info: 'bg-[#111722] border-cyan-500/40 text-cyan-200',
-    success: 'bg-[#0C1F1A] border-emerald-500/40 text-emerald-200',
-    warning: 'bg-[#211A0B] border-amber-500/40 text-amber-200',
-    error: 'bg-[#241016] border-rose-500/40 text-rose-200',
-  };
+  const statusText = isCasting
+    ? t.projecting(targetName || 'TV')
+    : isConnecting
+    ? t.connecting(targetName || 'TV')
+    : devices.length > 0
+    ? t.foundMany(devices.length)
+    : t.searching;
 
   return (
-    <div className="min-h-screen flex flex-col">
-      {/* Top Navigation Bar — clean 3-zone contract */}
-      <header className="sticky top-0 z-30 bg-[#090C12]/95 backdrop-blur-md border-b border-slate-800/80 overflow-x-hidden">
-        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-3 sm:gap-8">
-          {/* Zone 1: Single-line brand wordmark */}
-          <button
-            type="button"
-            onClick={() => setTab('receiver')}
-            className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            AirCast
-          </button>
-
-          {/* Zone 2: Concise single-line navigation links (no clipping on mobile) */}
-          <nav
-            aria-label="Primary navigation"
-            className="flex items-center h-full gap-4 sm:gap-7"
-          >
-            {navItems.map((item) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`relative h-full inline-flex items-center text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active ? 'text-white' : 'text-slate-400 hover:text-slate-100'
-                  }`}
-                >
-                  <span className="sm:hidden">{item.shortLabel}</span>
-                  <span className="hidden sm:inline">{item.label}</span>
-                  {active && (
-                    <span className="absolute left-0 right-0 bottom-0 h-0.5 bg-cyan-400 rounded-full" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Primary action */}
-          <div className="flex items-center shrink-0">
-            <PWAInstallButton lang={lang} onOpenInstallGuide={() => setTab('install')} />
-          </div>
+    <div className="min-h-screen bg-[#0B0D12] text-slate-100 flex flex-col justify-end sm:justify-center items-center p-4 sm:p-6">
+      {/* Subtle Top Toast */}
+      {toast && (
+        <div
+          aria-live="polite"
+          className="fixed top-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#242833] border border-white/10 text-xs sm:text-sm text-white shadow-xl max-w-[90vw] truncate"
+        >
+          {toast.text}
         </div>
-      </header>
+      )}
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8">
-        {tab === 'receiver' && (
-          <ReceiverView
-            lang={lang}
-            networkInfo={networkInfo}
-            wsConnected={wsConnected}
-            sendSignal={sendSignal}
-            latestSignal={latestSignal}
-            onToast={addToast}
-          />
-        )}
-
-        {tab === 'sender' && (
-          <SenderView
-            lang={lang}
-            initialPin={initialPin}
-            rooms={rooms}
-            networkInfo={networkInfo}
-            wsConnected={wsConnected}
-            sendSignal={sendSignal}
-            latestSignal={latestSignal}
-            onToast={addToast}
-          />
-        )}
-
-        {tab === 'install' && (
-          <ApkBuilderView lang={lang} networkInfo={networkInfo} onToast={addToast} />
-        )}
-      </main>
-
-      {/* Quiet Footer with Language Toggle */}
-      <footer className="border-t border-slate-800/70 py-5 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-          <div className="flex items-center gap-2">
-            <span>AirCast TV Offline</span>
-            <span aria-hidden="true">·</span>
-            <span>Local Wi-Fi P2P &amp; Android TV Leanback</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setLang((prev) => (prev === 'km' ? 'en' : 'km'))}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 transition-colors cursor-pointer"
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>{lang === 'km' ? 'English' : 'ភាសាខ្មែរ'}</span>
-          </button>
-        </div>
-      </footer>
-
-      {/* Toast Stack */}
+      {/* Full-Viewport Receiver Screen (activates automatically when another device casts here) */}
       <div
-        aria-live="polite"
-        className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 pointer-events-none"
+        ref={stageRef}
+        className={`fixed inset-0 z-40 bg-black items-center justify-center ${
+          isReceiving ? 'flex' : 'hidden'
+        }`}
       >
-        {toasts.map((toast) => (
-          <div
-            key={toast.id}
-            className={`pointer-events-auto rounded-xl border px-4 py-3 text-xs sm:text-sm font-medium shadow-xl backdrop-blur-md ${toastToneClass[toast.tone]}`}
+        {receiveMode === 'mjpeg' && mjpegUrl && (
+          <img
+            src={mjpegUrl}
+            alt={receiveFrom}
+            className="w-full h-full object-contain"
+          />
+        )}
+        <video
+          ref={receiveVideoRef}
+          autoPlay
+          playsInline
+          muted={isMuted}
+          className={`w-full h-full object-contain ${receiveMode === 'webrtc' ? 'block' : 'hidden'}`}
+        />
+
+        {/* Minimal Floating Receiver Controls */}
+        <div className="fixed top-4 right-4 z-50 flex items-center gap-2 px-3 py-2 rounded-full bg-black/65 backdrop-blur-md border border-white/15">
+          <span className="w-2 h-2 rounded-full bg-emerald-400" />
+          <span className="text-xs sm:text-sm text-white font-medium max-w-[140px] truncate">
+            {t.receivingFrom(receiveFrom)}
+          </span>
+          {receiveMode === 'webrtc' && (
+            <button
+              type="button"
+              onClick={() => setIsMuted((m) => !m)}
+              aria-label="Mute"
+              className="p-1.5 rounded-full hover:bg-white/15 text-slate-200 cursor-pointer"
+            >
+              {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label="Fullscreen"
+            className="p-1.5 rounded-full hover:bg-white/15 text-slate-200 cursor-pointer"
           >
-            {toast.text}
-          </div>
-        ))}
+            <Maximize className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={stopReceiving}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 text-xs font-medium cursor-pointer"
+          >
+            <Power className="w-3.5 h-3.5" />
+            <span>{t.disconnect}</span>
+          </button>
+        </div>
       </div>
 
-      <OfflineIndicator lang={lang} />
+      {/* Main Wireless Projection Sheet (matches the calm, ultra-simple screenshot) */}
+      {!isReceiving && (
+        <main className="w-full max-w-[440px] rounded-[28px] bg-[#1C1E24] border border-white/[0.08] p-6 sm:p-7 shadow-2xl shadow-black/60 space-y-5">
+          {/* Header Row: Title + Spinner */}
+          <div className="flex items-center justify-between gap-4">
+            <h1 className="text-[22px] sm:text-2xl font-semibold text-white tracking-tight">
+              {t.title}
+            </h1>
+            {isCasting ? (
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
+            ) : (
+              <Loader2 className="w-5 h-5 text-slate-300 animate-spin shrink-0" />
+            )}
+          </div>
+
+          {/* Status + Helper Copy */}
+          <div className="space-y-1.5">
+            <p className="text-base text-white/95 font-medium">{statusText}</p>
+            <p className="text-sm text-slate-400 leading-relaxed">{t.hint}</p>
+          </div>
+
+          {/* Discovered Devices List (shows automatically as phones/TVs/tablets/PCs appear on Wi-Fi) */}
+          {devices.length > 0 && (
+            <div className="space-y-2 max-h-[260px] overflow-y-auto pt-1">
+              {devices.map((peer) => {
+                const Icon = getDeviceIcon(peer.deviceType);
+                const selected = targetName === peer.name && castState !== 'idle';
+                return (
+                  <button
+                    key={peer.id}
+                    type="button"
+                    onClick={() => handleSelectDevice(peer)}
+                    className={`w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border text-left transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#38BDF8]/15 border-[#38BDF8]/50 text-white'
+                        : 'bg-[#252830] hover:bg-[#2D313B] border-white/[0.05] text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon className="w-5 h-5 text-[#38BDF8] shrink-0" />
+                      <span className="truncate text-[15px] font-medium">{peer.name}</span>
+                    </span>
+                    <span className="text-xs text-slate-400 shrink-0">
+                      {getDeviceKindLabel(
+                        peer.deviceType === 'tv' ||
+                          peer.deviceType === 'tablet' ||
+                          peer.deviceType === 'phone'
+                          ? peer.deviceType
+                          : 'computer',
+                        lang
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Bottom 2-Button Action Row (matches Cancel / Help layout) */}
+          <div className="grid grid-cols-2 gap-3 pt-2">
+            <button
+              type="button"
+              onClick={handleCancelOrStop}
+              className="py-3 px-4 rounded-full bg-[#2E3138] hover:bg-[#3A3E47] text-[#38BDF8] text-[15px] font-medium transition-colors cursor-pointer"
+            >
+              {isCasting || isConnecting ? t.stop : t.cancel}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDraftName(deviceName);
+                setShowHelp(true);
+              }}
+              className="py-3 px-4 rounded-full bg-[#2E3138] hover:bg-[#3A3E47] text-[#38BDF8] text-[15px] font-medium transition-colors cursor-pointer"
+            >
+              {t.help}
+            </button>
+          </div>
+        </main>
+      )}
+
+      {/* Minimal Help Modal */}
+      {showHelp && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={() => setShowHelp(false)}
+        >
+          <div
+            className="w-full max-w-[440px] rounded-[28px] bg-[#1C1E24] border border-white/10 p-6 space-y-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-semibold text-white">{t.helpTitle}</h2>
+              <button
+                type="button"
+                onClick={() => setShowHelp(false)}
+                aria-label={t.close}
+                className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-sm text-slate-300 leading-relaxed">{t.helpDesc}</p>
+
+            {/* Rename this device */}
+            <div className="space-y-2">
+              <label htmlFor="device-name-input" className="text-xs text-slate-400 block">
+                {t.thisDevice}
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="device-name-input"
+                  type="text"
+                  value={draftName}
+                  maxLength={40}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSaveName();
+                  }}
+                  className="flex-1 rounded-xl bg-[#111318] border border-white/10 px-3.5 py-2.5 text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveName}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#38BDF8] hover:bg-[#7DD3FC] text-[#0B0D12] text-sm font-semibold cursor-pointer shrink-0"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{t.save}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Secondary quick actions */}
+            <div className="space-y-2 pt-1">
+              {typeof window !== 'undefined' && window.AndroidTVBridge?.openSystemCastSettings && (
+                <button
+                  type="button"
+                  onClick={() => window.AndroidTVBridge?.openSystemCastSettings?.()}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#2E3138] hover:bg-[#3A3E47] text-sm text-white cursor-pointer"
+                >
+                  <ExternalLink className="w-4 h-4 text-[#38BDF8]" />
+                  <span>{t.systemCast}</span>
+                </button>
+              )}
+
+              {!isAndroidApp && !isInstalled && isInstallable && (
+                <button
+                  type="button"
+                  onClick={install}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#2E3138] hover:bg-[#3A3E47] text-sm text-white cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#38BDF8]" />
+                  <span>{t.installApp}</span>
+                </button>
+              )}
+
+              {!isAndroidApp && (
+                <button
+                  type="button"
+                  onClick={handleDownloadApkZip}
+                  disabled={downloadingZip}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#2E3138] hover:bg-[#3A3E47] disabled:opacity-50 text-sm text-white cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#38BDF8]" />
+                  <span>{downloadingZip ? '...' : t.downloadApk}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setLang((prev) => (prev === 'km' ? 'en' : 'km'))}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#252830] hover:bg-[#2E3138] text-sm text-slate-300 cursor-pointer"
+              >
+                <Globe className="w-4 h-4" />
+                <span>{t.langSwitch}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -105,6 +105,7 @@ export function generateAndroidManifest(config: AndroidProjectConfig): string {
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -209,6 +210,7 @@ class MainActivity : ComponentActivity() {
 
     private var webView: WebView? = null
     private var localServer: LocalLanServer? = null
+    private var lanDiscovery: LanDiscovery? = null
     private val assetHost = "appassets.androidplatform.net"
     private val embeddedFallbackUrl = "https://appassets.androidplatform.net/assets/www/index.html${defaultReceiverQuery}"
     private val configuredServerUrl = "${configuredServerUrl}"
@@ -259,6 +261,28 @@ ${keepAwakeFlag}
         }
         if (serverStarted) {
             localServer = server
+        }
+
+        val defaultName = listOf(Build.MANUFACTURER, Build.MODEL)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .ifBlank { "Android Device" }
+        val isTv = try {
+            val uiMode = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+            uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        } catch (_: Exception) {
+            false
+        }
+        val discovery = LanDiscovery(
+            context = applicationContext,
+            serverPort = if (serverStarted) server.port else 3000,
+            initialName = defaultName,
+            initialDeviceType = if (isTv) "tv" else "phone"
+        )
+        try {
+            discovery.start()
+            lanDiscovery = discovery
+        } catch (_: Throwable) {
         }
 
         val primaryStartUrl = if (configuredServerUrl.isNotEmpty()) {
@@ -444,6 +468,8 @@ ${keepAwakeFlag}
         ScreenCaptureService.stateListener = null
         webView?.destroy()
         webView = null
+        lanDiscovery?.stop()
+        lanDiscovery = null
         localServer?.stop()
         localServer = null
         super.onDestroy()
@@ -514,6 +540,26 @@ ${keepAwakeFlag}
                 true
             } catch (_: Throwable) {
                 false
+            }
+        }
+
+        @JavascriptInterface
+        fun updateDiscoveryInfo(name: String, deviceType: String, pin: String) {
+            activity.lanDiscovery?.updateSelf(name, deviceType, pin)
+        }
+
+        @JavascriptInterface
+        fun getDiscoveredPeersJson(): String {
+            return activity.lanDiscovery?.getPeersJsonArray()?.toString() ?: "[]"
+        }
+
+        @JavascriptInterface
+        fun closeApp() {
+            activity.runOnUiThread {
+                try {
+                    activity.finish()
+                } catch (_: Throwable) {
+                }
             }
         }
 
@@ -2075,6 +2121,249 @@ class ScreenCaptureService : Service() {
 `;
 }
 
+function generateLanDiscoveryKt(config: AndroidProjectConfig): string {
+  const pkg = config.packageId;
+  return `package ${pkg}
+
+import android.content.Context
+import android.net.wifi.WifiManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Zero-dependency UDP broadcast peer discovery for local Wi-Fi/Hotspot.
+ * Every device running AirCast announces itself every 1.5s on UDP 45678 and
+ * lists all other active phones, tablets, Android TVs, and computers instantly.
+ */
+class LanDiscovery(
+    private val context: Context,
+    private val serverPort: Int,
+    initialName: String,
+    initialDeviceType: String
+) {
+    companion object {
+        private const val DISCOVERY_PORT = 45678
+        private const val BEACON_INTERVAL_MS = 1500L
+        private const val PEER_TTL_MS = 6500L
+    }
+
+    private data class PeerEntry(
+        val id: String,
+        val name: String,
+        val deviceType: String,
+        val ip: String,
+        val port: Int,
+        val pin: String,
+        val lastSeen: Long
+    )
+
+    private val selfId: String = UUID.randomUUID().toString().take(12)
+    private val running = AtomicBoolean(false)
+    private val peers = ConcurrentHashMap<String, PeerEntry>()
+    private var listenSocket: DatagramSocket? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    @Volatile
+    private var selfName: String = initialName.trim().take(48).ifEmpty { "Android Device" }
+
+    @Volatile
+    private var selfDeviceType: String = initialDeviceType.trim().take(16).ifEmpty { "phone" }
+
+    @Volatile
+    private var selfPin: String = ""
+
+    fun updateSelf(name: String, deviceType: String, pin: String) {
+        val cleanName = name.trim().take(48)
+        if (cleanName.isNotEmpty()) selfName = cleanName
+        val cleanType = deviceType.trim().take(16)
+        if (cleanType.isNotEmpty()) selfDeviceType = cleanType
+        val cleanPin = pin.trim()
+        if (cleanPin.isNotEmpty()) selfPin = cleanPin
+    }
+
+    fun start() {
+        if (running.getAndSet(true)) return
+
+        try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val lock = wm?.createMulticastLock("AirCastDiscoveryLock")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            multicastLock = lock
+        } catch (_: Throwable) {
+        }
+
+        val listener = Thread({ listenLoop() }, "AirCast-Discovery-Listen").apply { isDaemon = true }
+        val broadcaster = Thread({ broadcastLoop() }, "AirCast-Discovery-Broadcast").apply { isDaemon = true }
+        listener.start()
+        broadcaster.start()
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        try {
+            listenSocket?.close()
+        } catch (_: Throwable) {
+        }
+        listenSocket = null
+        try {
+            multicastLock?.release()
+        } catch (_: Throwable) {
+        }
+        multicastLock = null
+        peers.clear()
+    }
+
+    fun getPeersJsonArray(): JSONArray {
+        val now = System.currentTimeMillis()
+        val array = JSONArray()
+        val expired = ArrayList<String>()
+        for ((id, peer) in peers) {
+            if (now - peer.lastSeen > PEER_TTL_MS) {
+                expired.add(id)
+                continue
+            }
+            array.put(
+                JSONObject()
+                    .put("id", peer.id)
+                    .put("name", peer.name)
+                    .put("deviceType", peer.deviceType)
+                    .put("ip", peer.ip)
+                    .put("port", peer.port)
+                    .put("pin", peer.pin)
+                    .put("serverUrl", "http://\${peer.ip}:\${peer.port}")
+                    .put("lastSeen", peer.lastSeen)
+            )
+        }
+        for (id in expired) {
+            peers.remove(id)
+        }
+        return array
+    }
+
+    private fun listenLoop() {
+        try {
+            val socket = DatagramSocket(null).apply {
+                reuseAddress = true
+                broadcast = true
+                bind(InetSocketAddress("0.0.0.0", DISCOVERY_PORT))
+            }
+            listenSocket = socket
+            val buf = ByteArray(2048)
+            while (running.get()) {
+                val packet = DatagramPacket(buf, buf.size)
+                socket.receive(packet)
+                val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                try {
+                    val json = JSONObject(text)
+                    if (json.optString("app") != "aircast") continue
+                    val id = json.optString("id", "").trim()
+                    if (id.isEmpty() || id == selfId) continue
+                    val senderIp = json.optString("ip", "").trim()
+                        .ifEmpty { packet.address?.hostAddress.orEmpty() }
+                    if (senderIp.isEmpty() || senderIp.startsWith("127.")) continue
+                    val peerPort = json.optInt("port", 3000)
+                    val peerName = json.optString("name", "Android Device").trim().take(48).ifEmpty { "Android Device" }
+                    val peerType = json.optString("type", "tv").trim().take(16).ifEmpty { "tv" }
+                    val peerPin = json.optString("pin", "").trim()
+                    peers[id] = PeerEntry(
+                        id = id,
+                        name = peerName,
+                        deviceType = peerType,
+                        ip = senderIp,
+                        port = if (peerPort in 1..65535) peerPort else 3000,
+                        pin = peerPin,
+                        lastSeen = System.currentTimeMillis()
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun broadcastLoop() {
+        var sendSocket: DatagramSocket? = null
+        try {
+            sendSocket = DatagramSocket().apply { broadcast = true }
+            while (running.get()) {
+                val ip = LocalLanServer.getLocalLanIps(context).firstOrNull().orEmpty()
+                val pin = selfPin
+                if (ip.isNotEmpty() && pin.isNotEmpty()) {
+                    val payload = JSONObject()
+                        .put("app", "aircast")
+                        .put("id", selfId)
+                        .put("name", selfName)
+                        .put("type", selfDeviceType)
+                        .put("ip", ip)
+                        .put("port", serverPort)
+                        .put("pin", pin)
+                        .toString()
+                        .toByteArray(Charsets.UTF_8)
+
+                    val targets = collectBroadcastAddresses()
+                    for (target in targets) {
+                        try {
+                            val packet = DatagramPacket(payload, payload.size, target, DISCOVERY_PORT)
+                            sendSocket.send(packet)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                try {
+                    Thread.sleep(BEACON_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            try {
+                sendSocket?.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun collectBroadcastAddresses(): Set<InetAddress> {
+        val result = LinkedHashSet<InetAddress>()
+        try {
+            result.add(InetAddress.getByName("255.255.255.255"))
+        } catch (_: Throwable) {
+        }
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            if (interfaces != null) {
+                while (interfaces.hasMoreElements()) {
+                    val iface = interfaces.nextElement()
+                    if (!iface.isUp || iface.isLoopback) continue
+                    for (ifaceAddr in iface.interfaceAddresses) {
+                        val addr = ifaceAddr.address
+                        val bcast = ifaceAddr.broadcast
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && bcast != null) {
+                            result.add(bcast)
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return result
+    }
+}
+`;
+}
+
 function generateBootReceiverKt(config: AndroidProjectConfig): string {
   return `package ${config.packageId}
 
@@ -2339,6 +2628,7 @@ dependencies {
   zip.file('app/src/main/AndroidManifest.xml', generateAndroidManifest(config));
   zip.file(`app/src/main/java/${pkgPath}/MainActivity.kt`, generateMainActivityKt(config));
   zip.file(`app/src/main/java/${pkgPath}/LocalLanServer.kt`, generateLocalLanServerKt(config));
+  zip.file(`app/src/main/java/${pkgPath}/LanDiscovery.kt`, generateLanDiscoveryKt(config));
   zip.file(`app/src/main/java/${pkgPath}/ScreenCaptureService.kt`, generateScreenCaptureServiceKt(config));
   if (config.autoStartOnBoot) {
     zip.file(`app/src/main/java/${pkgPath}/BootReceiver.kt`, generateBootReceiverKt(config));

@@ -47,6 +47,18 @@ export interface ToastMessage {
   tone: 'info' | 'success' | 'warning' | 'error';
 }
 
+export interface DiscoveredPeer {
+  id: string;
+  name: string;
+  deviceType: string;
+  ip?: string;
+  port?: number;
+  pin: string;
+  serverUrl?: string;
+  source: 'udp' | 'ws';
+  busy?: boolean;
+}
+
 declare global {
   interface Window {
     AndroidTVBridge?: {
@@ -65,6 +77,9 @@ declare global {
         quality: string
       ) => boolean;
       stopNativeScreenCast?: () => boolean;
+      updateDiscoveryInfo?: (name: string, deviceType: string, pin: string) => void;
+      getDiscoveredPeersJson?: () => string;
+      closeApp?: () => void;
       setKeepScreenOn: (enabled: boolean) => void;
       openSystemCastSettings?: () => boolean;
     };
