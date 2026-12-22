@@ -4,10 +4,12 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const dgram = require('node:dgram');
+const { execFile } = require('node:child_process');
 
 const DISCOVERY_PORT = 45678;
 const BEACON_INTERVAL_MS = 2000;
 const PEER_TIMEOUT_MS = 10000;
+const USB_PEER_TIMEOUT_MS = 8500;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -25,6 +27,13 @@ const MIME = {
   '.webmanifest': 'application/manifest+json',
 };
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Private-Network': 'true',
+};
+
 function getLocalAddresses() {
   const out = [];
   const nets = os.networkInterfaces();
@@ -35,9 +44,10 @@ function getLocalAddresses() {
   }
   const unique = Array.from(new Set(out));
   const rank = (ip) => {
-    if (ip.startsWith('192.168.')) return 0;
-    if (ip.startsWith('10.')) return 1;
-    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 2;
+    if (ip.startsWith('192.168.42.')) return 0;
+    if (ip.startsWith('192.168.')) return 1;
+    if (ip.startsWith('10.')) return 2;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 3;
     if (ip.startsWith('169.254.')) return 9;
     return 5;
   };
@@ -66,6 +76,125 @@ function getBroadcastAddresses() {
   return Array.from(targets);
 }
 
+function isPrivateIpv4(ip) {
+  return (
+    /^192\.168\.\d+\.\d+$/.test(ip) ||
+    /^10\.\d+\.\d+\.\d+$/.test(ip) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(ip)
+  );
+}
+
+function getDefaultGateways() {
+  return new Promise((resolve) => {
+    const isWin = process.platform === 'win32';
+    const cmd = isWin ? 'route' : 'ip';
+    const args = isWin ? ['print', '0.0.0.0'] : ['route', 'show', 'default'];
+    execFile(cmd, args, { timeout: 1800, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve([]);
+        return;
+      }
+      const found = new Set();
+      const text = String(stdout);
+      if (isWin) {
+        const re = /0\.0\.0\.0\s+0\.0\.0\.0\s+(\d{1,3}(?:\.\d{1,3}){3})/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          if (isPrivateIpv4(m[1])) found.add(m[1]);
+        }
+      } else {
+        const re = /default\s+via\s+(\d{1,3}(?:\.\d{1,3}){3})/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          if (isPrivateIpv4(m[1])) found.add(m[1]);
+        }
+      }
+      resolve(Array.from(found));
+    });
+  });
+}
+
+function findAdbBinary() {
+  const exeDir = path.dirname(process.execPath || '');
+  const cwd = process.cwd();
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const candidates = process.platform === 'win32'
+    ? [
+        path.join(exeDir, 'adb.exe'),
+        path.join(exeDir, 'platform-tools', 'adb.exe'),
+        path.join(cwd, 'adb.exe'),
+        path.join(cwd, 'platform-tools', 'adb.exe'),
+        localAppData ? path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe') : '',
+        'adb.exe',
+        'adb',
+      ]
+    : [
+        path.join(exeDir, 'adb'),
+        path.join(cwd, 'adb'),
+        path.join(os.homedir(), 'Android', 'Sdk', 'platform-tools', 'adb'),
+        'adb',
+      ];
+  for (const c of candidates) {
+    if (!c) continue;
+    if (c === 'adb' || c === 'adb.exe') return c;
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {}
+  }
+  return 'adb';
+}
+
+function execFileAsync(bin, args, timeout = 2200) {
+  return new Promise((resolve) => {
+    try {
+      execFile(bin, args, { timeout, windowsHide: true }, (err, stdout) => {
+        resolve({ ok: !err, stdout: String(stdout || '') });
+      });
+    } catch {
+      resolve({ ok: false, stdout: '' });
+    }
+  });
+}
+
+function httpGetJson(urlStr, timeoutMs = 850) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      resolve(val);
+    };
+    try {
+      const req = http.get(urlStr, { timeout: timeoutMs }, (resp) => {
+        if (resp.statusCode !== 200) {
+          resp.resume();
+          finish(null);
+          return;
+        }
+        let raw = '';
+        resp.on('data', (chunk) => {
+          raw += chunk;
+          if (raw.length > 65536) req.destroy();
+        });
+        resp.on('end', () => {
+          try {
+            finish(JSON.parse(raw));
+          } catch {
+            finish(null);
+          }
+        });
+      });
+      req.on('error', () => finish(null));
+      req.on('timeout', () => {
+        req.destroy();
+        finish(null);
+      });
+    } catch {
+      finish(null);
+    }
+  });
+}
+
 function normalizePin(raw) {
   const d = String(raw || '').replace(/\D/g, '').slice(0, 6);
   return d.length === 6 ? `${d.slice(0, 3)}-${d.slice(3, 6)}` : '';
@@ -77,9 +206,7 @@ function sendJson(res, code, data) {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    ...CORS_HEADERS,
   });
   res.end(body);
 }
@@ -129,13 +256,17 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
   const channels = new Map();
   const stoppedUntil = new Map();
   const discoveredPeers = new Map();
+  const usbPeers = new Map();
 
   const selfId = `pc-${crypto.randomBytes(6).toString('hex')}`;
   let selfName = os.hostname() || 'Windows PC';
   let selfDeviceType = 'computer';
   let selfPin = '';
   let activePort = preferredPort;
-  let usbPeer = null;
+  let lastGateways = [];
+  let lastAdbFound = false;
+  let lastAdbDevices = [];
+  let usbScanBusy = false;
 
   function updateDiscoveryInfo(info) {
     if (!info || typeof info !== 'object') return;
@@ -147,11 +278,34 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
   function getPeersList() {
     const now = Date.now();
     const out = [];
+    const seenPins = new Set();
+
+    // USB-discovered phones/tablets go FIRST (lowest latency!)
+    for (const [id, peer] of usbPeers.entries()) {
+      if (now - peer.lastSeen > USB_PEER_TIMEOUT_MS) {
+        usbPeers.delete(id);
+        continue;
+      }
+      if (peer.pin) seenPins.add(peer.pin);
+      out.push({
+        id: peer.id,
+        name: peer.name,
+        deviceType: peer.deviceType,
+        ip: peer.ip,
+        port: peer.port,
+        pin: peer.pin,
+        serverUrl: peer.serverUrl,
+        source: 'udp',
+        usb: true,
+      });
+    }
+
     for (const [id, peer] of discoveredPeers.entries()) {
       if (now - peer.lastSeen > PEER_TIMEOUT_MS) {
         discoveredPeers.delete(id);
         continue;
       }
+      if (peer.pin && seenPins.has(peer.pin)) continue;
       out.push({
         id: peer.id,
         name: peer.name,
@@ -163,22 +317,104 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
         source: 'udp',
       });
     }
-    if (usbPeer && now - usbPeer.lastSeen < 6000) {
-      const exists = out.some((p) => p.pin && p.pin === usbPeer.pin);
-      if (!exists) {
-        out.unshift({
-          id: usbPeer.id,
-          name: usbPeer.name,
-          deviceType: usbPeer.deviceType,
-          ip: '127.0.0.1',
-          port: 3001,
-          pin: usbPeer.pin,
-          serverUrl: 'http://127.0.0.1:3001',
-          source: 'udp',
-        });
-      }
-    }
     return out;
+  }
+
+  async function scanUsbAndGateways() {
+    if (usbScanBusy) {
+      return {
+        connected: usbPeers.size > 0 || lastAdbDevices.length > 0,
+        adbFound: lastAdbFound,
+        adbDevices: lastAdbDevices,
+        gateways: lastGateways,
+        peers: getPeersList(),
+      };
+    }
+    usbScanBusy = true;
+    try {
+      // 1. Auto-forward ADB USB devices if adb is available (zero manual command!)
+      const adbBin = findAdbBinary();
+      const devRes = await execFileAsync(adbBin, ['devices'], 1800);
+      lastAdbFound = devRes.ok;
+      const serials = [];
+      if (devRes.ok) {
+        for (const line of devRes.stdout.split(/\r?\n/)) {
+          const m = line.trim().match(/^([^\s]+)\s+device$/);
+          if (m && m[1]) serials.push(m[1]);
+        }
+      }
+      lastAdbDevices = serials;
+      for (const serial of serials.slice(0, 1)) {
+        await execFileAsync(adbBin, ['-s', serial, 'forward', 'tcp:3001', 'tcp:3000'], 1800);
+        await execFileAsync(
+          adbBin,
+          ['-s', serial, 'reverse', `tcp:${activePort}`, `tcp:${activePort}`],
+          1800
+        );
+      }
+
+      // 2. Collect candidate URLs: ADB direct + active Default Gateways (exact USB Tethering phone IP!) + common Android USB IPs
+      const candidates = new Map(); // url -> { ip, port, tag }
+      candidates.set('http://127.0.0.1:3001', { ip: '127.0.0.1', port: 3001, tag: 'USB' });
+
+      const gateways = await getDefaultGateways();
+      lastGateways = gateways;
+      for (const gw of gateways) {
+        candidates.set(`http://${gw}:3000`, { ip: gw, port: 3000, tag: 'USB' });
+      }
+
+      const localIps = getLocalAddresses();
+      for (const lip of localIps) {
+        const parts = lip.split('.');
+        if (parts.length === 4) {
+          const p = `${parts[0]}.${parts[1]}.${parts[2]}`;
+          const g129 = `${p}.129`;
+          const g1 = `${p}.1`;
+          if (g129 !== lip) candidates.set(`http://${g129}:3000`, { ip: g129, port: 3000, tag: 'USB' });
+          if (g1 !== lip) candidates.set(`http://${g1}:3000`, { ip: g1, port: 3000, tag: 'LAN' });
+        }
+      }
+      candidates.set('http://192.168.42.129:3000', { ip: '192.168.42.129', port: 3000, tag: 'USB' });
+
+      const entries = Array.from(candidates.entries()).slice(0, 12);
+      await Promise.all(
+        entries.map(async ([baseUrl, meta]) => {
+          const data = await httpGetJson(`${baseUrl}/api/rooms`, 850);
+          if (!data || !Array.isArray(data.rooms) || !data.rooms.length) return;
+          const room = data.rooms.find((r) => r && r.pin) || data.rooms[0];
+          const pin = normalizePin(room && room.pin);
+          if (!pin || pin === selfPin) return;
+          const cleanName = String(room.name || 'Phone').trim().slice(0, 40) || 'Phone';
+          const key = `usb-${pin}`;
+          const existing = usbPeers.get(key);
+          // Prefer direct 127.0.0.1:3001 ADB bridge if both exist
+          if (existing && existing.ip === '127.0.0.1' && meta.ip !== '127.0.0.1' && Date.now() - existing.lastSeen < 4000) {
+            return;
+          }
+          usbPeers.set(key, {
+            id: key,
+            name: meta.tag === 'USB' && !cleanName.includes('USB') ? `${cleanName} (USB)` : cleanName,
+            deviceType: String(room.deviceType || 'phone').slice(0, 16),
+            ip: meta.ip,
+            port: meta.port,
+            pin,
+            serverUrl: baseUrl,
+            lastSeen: Date.now(),
+          });
+        })
+      );
+    } catch {
+      // ignore transient scan error
+    } finally {
+      usbScanBusy = false;
+    }
+    return {
+      connected: usbPeers.size > 0 || lastAdbDevices.length > 0,
+      adbFound: lastAdbFound,
+      adbDevices: lastAdbDevices,
+      gateways: lastGateways,
+      peers: getPeersList(),
+    };
   }
 
   function sendWs(sock, obj) {
@@ -239,9 +475,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
     const p = parsed.pathname;
 
     if (p.startsWith('/api/')) {
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      for (const [k, v] of Object.entries(CORS_HEADERS)) res.setHeader(k, v);
       if (req.method === 'OPTIONS') {
         res.writeHead(204);
         res.end();
@@ -280,6 +514,20 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
 
     if (p === '/api/peers') {
       sendJson(res, 200, { peers: getPeersList() });
+      return;
+    }
+
+    if (p === '/api/usb/scan' || p === '/api/usb/status') {
+      const status = p === '/api/usb/scan'
+        ? await scanUsbAndGateways()
+        : {
+            connected: usbPeers.size > 0 || lastAdbDevices.length > 0,
+            adbFound: lastAdbFound,
+            adbDevices: lastAdbDevices,
+            gateways: lastGateways,
+            peers: getPeersList(),
+          };
+      sendJson(res, 200, status);
       return;
     }
 
@@ -394,7 +642,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
         'Content-Type': 'multipart/x-mixed-replace; boundary=aircastframe',
         'Cache-Control': 'no-cache, no-store',
         'Connection': 'keep-alive',
-        'Access-Control-Allow-Origin': '*',
+        ...CORS_HEADERS,
       });
       ch.frameClients.add(res);
       if (ch.latestFrame) {
@@ -420,7 +668,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
         'Content-Type': 'application/octet-stream',
         'Cache-Control': 'no-cache, no-store',
         'Connection': 'keep-alive',
-        'Access-Control-Allow-Origin': '*',
+        ...CORS_HEADERS,
         'X-Audio-Sample-Rate': String(ch.sampleRate),
         'X-Audio-Channels': String(ch.channels),
       });
@@ -615,7 +863,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
     sock.on('error', () => {});
   });
 
-  // UDP discovery listener + broadcaster (matches Android LocalLanServer.kt port 45678)
+  // UDP discovery listener + broadcaster + automatic USB/Gateway/ADB scanner
   let udpSocket = null;
   let beaconTimer = null;
   let usbTimer = null;
@@ -677,34 +925,11 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
       }
     }, BEACON_INTERVAL_MS);
 
-    // Watch ADB-forwarded USB direct phone (127.0.0.1:3001)
+    // Run immediately on launch, then every 3s to auto-detect USB Tethering & ADB phones
+    scanUsbAndGateways().catch(() => {});
     usbTimer = setInterval(() => {
-      const req = http.get('http://127.0.0.1:3001/api/rooms', { timeout: 900 }, (resp) => {
-        if (resp.statusCode !== 200) {
-          resp.resume();
-          return;
-        }
-        let raw = '';
-        resp.on('data', (d) => { raw += d; });
-        resp.on('end', () => {
-          try {
-            const data = JSON.parse(raw);
-            const room = Array.isArray(data.rooms) ? data.rooms[0] : null;
-            if (room && room.pin) {
-              usbPeer = {
-                id: `usb-${room.pin}`,
-                name: `${room.name || 'Phone'} (USB)`,
-                deviceType: room.deviceType || 'phone',
-                pin: normalizePin(room.pin),
-                lastSeen: Date.now(),
-              };
-            }
-          } catch {}
-        });
-      });
-      req.on('error', () => {});
-      req.on('timeout', () => { req.destroy(); });
-    }, 2500);
+      scanUsbAndGateways().catch(() => {});
+    }, 3000);
   }
 
   function start() {
@@ -741,6 +966,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
     stop,
     getPort: () => activePort,
     getPeers: getPeersList,
+    scanUsb: scanUsbAndGateways,
     updateDiscoveryInfo,
   };
 }

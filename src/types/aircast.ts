@@ -57,6 +57,7 @@ export interface DiscoveredPeer {
   serverUrl?: string;
   source: 'udp' | 'ws';
   busy?: boolean;
+  usb?: boolean;
 }
 
 declare global {
@@ -103,8 +104,25 @@ declare global {
           port: number;
           pin: string;
           serverUrl: string;
+          usb?: boolean;
         }>
       >;
+      scanUsb?: () => Promise<{
+        connected: boolean;
+        adbFound?: boolean;
+        adbDevices?: string[];
+        gateways?: string[];
+        peers?: Array<{
+          id: string;
+          name: string;
+          deviceType: string;
+          ip: string;
+          port: number;
+          pin: string;
+          serverUrl: string;
+          usb?: boolean;
+        }>;
+      }>;
       updateDiscoveryInfo?: (name: string, deviceType: string, pin: string) => void;
       openExternal?: (url: string) => void;
     };

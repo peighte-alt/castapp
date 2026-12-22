@@ -1451,6 +1451,7 @@ class LocalLanServer(
             sb.append("Access-Control-Allow-Origin: *\\r\\n")
             sb.append("Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\\r\\n")
             sb.append("Access-Control-Allow-Headers: Content-Type\\r\\n")
+            sb.append("Access-Control-Allow-Private-Network: true\\r\\n")
         }
         sb.append("\\r\\n")
         output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))

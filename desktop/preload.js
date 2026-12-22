@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('AirCastDesktop', {
   platform: process.platform,
   getDeviceName: () => hostName,
   getPeers: () => ipcRenderer.invoke('aircast:get-peers'),
+  scanUsb: () => ipcRenderer.invoke('aircast:scan-usb'),
   updateDiscoveryInfo: (name, deviceType, pin) =>
     ipcRenderer.send('aircast:update-discovery', { name, deviceType, pin }),
   openExternal: (url) => ipcRenderer.send('aircast:open-external', url),

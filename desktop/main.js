@@ -77,6 +77,30 @@ app.whenReady().then(async () => {
     { useSystemPicker: false }
   );
 
+  // Ensure direct PC -> Phone LAN & USB requests bypass CORS / Private Network Access even on older phone APKs
+  session.defaultSession.webRequest.onHeadersReceived(
+    {
+      urls: [
+        'http://127.0.0.1:3001/*',
+        'http://192.168.*/*',
+        'http://10.*/*',
+        'http://172.*/*',
+      ],
+    },
+    (details, callback) => {
+      const headers = { ...(details.responseHeaders || {}) };
+      for (const k of Object.keys(headers)) {
+        const lower = k.toLowerCase();
+        if (lower.startsWith('access-control-')) delete headers[k];
+      }
+      headers['Access-Control-Allow-Origin'] = ['*'];
+      headers['Access-Control-Allow-Methods'] = ['GET, POST, HEAD, OPTIONS'];
+      headers['Access-Control-Allow-Headers'] = ['Content-Type'];
+      headers['Access-Control-Allow-Private-Network'] = ['true'];
+      callback({ responseHeaders: headers });
+    }
+  );
+
   localServer = createAirCastServer({
     wwwDir: path.join(__dirname, 'www'),
     preferredPort: 3000,
@@ -84,6 +108,7 @@ app.whenReady().then(async () => {
   const port = await localServer.start();
 
   ipcMain.handle('aircast:get-peers', () => (localServer ? localServer.getPeers() : []));
+  ipcMain.handle('aircast:scan-usb', () => (localServer ? localServer.scanUsb() : { connected: false, peers: [] }));
   ipcMain.on('aircast:update-discovery', (_evt, info) => {
     if (localServer) localServer.updateDiscoveryInfo(info);
   });

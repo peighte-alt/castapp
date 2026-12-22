@@ -478,8 +478,14 @@ export default function App() {
                 pin: p.pin,
                 serverUrl: p.serverUrl,
                 source: 'udp' as const,
+                usb: Boolean(p.usb),
               }))
             );
+            const usbFound = list.find((p) => p.usb);
+            if (usbFound) {
+              setUsbConnected(true);
+              setUsbDeviceName(usbFound.name.replace(/\s*\(USB\)\s*$/i, ''));
+            }
           }
           return;
         }
@@ -1340,7 +1346,51 @@ export default function App() {
       return;
     }
 
-    // 2. Try direct ADB-forwarded USB endpoint (http://127.0.0.1:3001) when desktop launcher is running
+    // 2. Inside Windows AirCast-PC.exe -> scan USB Tethering gateways + auto-ADB without navigating away!
+    if (window.AirCastDesktop?.scanUsb) {
+      try {
+        const status = await window.AirCastDesktop.scanUsb();
+        const peers = Array.isArray(status?.peers) ? status.peers : [];
+        if (peers.length > 0) {
+          setUdpPeers(
+            peers.map((p) => ({
+              id: p.id,
+              name: p.name,
+              deviceType: p.deviceType || 'phone',
+              ip: p.ip,
+              port: p.port,
+              pin: p.pin,
+              serverUrl: p.serverUrl,
+              source: 'udp' as const,
+              usb: Boolean(p.usb),
+            }))
+          );
+          const usbPeer = peers.find((p) => p.usb) || peers[0];
+          if (usbPeer) {
+            setUsbConnected(true);
+            setUsbDeviceName(usbPeer.name.replace(/\s*\(USB\)\s*$/i, ''));
+            if (usbPeer.serverUrl) setTargetPhoneIp(usbPeer.serverUrl);
+            setShowUsbPanel(false);
+            showToast(t.usbDetectedToast(usbPeer.name), 'success');
+            return;
+          }
+        }
+        if (status?.gateways && status.gateways.length > 0) {
+          const gw = status.gateways.find((ip) => ip.startsWith('192.168.42.')) || status.gateways[0];
+          if (gw && !targetPhoneIp) setTargetPhoneIp(`http://${gw}:3000`);
+        }
+        if (status?.adbDevices && status.adbDevices.length > 0) {
+          setUsbConnected(true);
+          setUsbDeviceName(`USB (${status.adbDevices[0]})`);
+        }
+      } catch {
+        // fall through to message
+      }
+      showToast(t.usbDirectNotFound, 'info');
+      return;
+    }
+
+    // 3. Local PC browser -> try direct ADB-forwarded USB endpoint (http://127.0.0.1:3001)
     try {
       const ctrl = new AbortController();
       const timer = window.setTimeout(() => ctrl.abort(), 900);
@@ -1357,7 +1407,7 @@ export default function App() {
       // No local ADB bridge listening on 3001 yet
     }
 
-    // 3. Try browser WebUSB picker (Chrome/Edge desktop & Android)
+    // 4. Try browser WebUSB picker (Chrome/Edge desktop & Android)
     type WebUsbApi = {
       requestDevice: (opts: { filters: Array<Record<string, unknown>> }) => Promise<{
         productName?: string;
@@ -1921,16 +1971,25 @@ export default function App() {
               <div className="ac-usb-step-gap">{t.usbStep2}</div>
               {(() => {
                 const bridgeIp = window.AndroidTVBridge?.getLocalIpAddress?.() || '';
-                const bridgePort = window.AndroidTVBridge?.getLocalServerPort?.() || 3000;
-                const localUrl = bridgeIp
-                  ? `http://${bridgeIp}:${bridgePort}`
-                  : networkInfo?.primaryOrigin && !networkInfo.primaryOrigin.includes('.run.app')
-                  ? networkInfo.primaryOrigin
-                  : '';
-                if (!localUrl) return null;
+                const bridgePort = window.AndroidTVBridge?.getLocalServerPort?.() || networkInfo?.port || 3000;
+                const urls: string[] = [];
+                if (networkInfo?.ips && networkInfo.ips.length > 0 && !window.location.hostname.includes('.run.app')) {
+                  for (const ip of networkInfo.ips) {
+                    const u = `http://${ip}:${bridgePort}`;
+                    if (!urls.includes(u)) urls.push(u);
+                  }
+                }
+                if (bridgeIp) {
+                  const u = `http://${bridgeIp}:${bridgePort}`;
+                  if (!urls.includes(u)) urls.unshift(u);
+                }
+                if (urls.length === 0 && networkInfo?.primaryOrigin && !networkInfo.primaryOrigin.includes('.run.app')) {
+                  urls.push(networkInfo.primaryOrigin);
+                }
+                if (urls.length === 0) return null;
                 return (
                   <div className="tabular-nums">
-                    <strong>IP:</strong> {localUrl}
+                    <strong>IP:</strong> {urls.join('  •  ')}
                   </div>
                 );
               })()}
