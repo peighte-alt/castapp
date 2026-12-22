@@ -81,6 +81,9 @@ declare global {
       getDiscoveredPeersJson?: () => string;
       closeApp?: () => void;
       setKeepScreenOn: (enabled: boolean) => void;
+      isImmersiveFullscreen?: () => boolean;
+      setImmersiveFullscreen?: (enabled: boolean) => boolean;
+      toggleSystemBars?: () => boolean;
       openSystemCastSettings?: () => boolean;
     };
   }

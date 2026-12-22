@@ -213,6 +213,7 @@ class MainActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var localServer: LocalLanServer? = null
     private var lanDiscovery: LanDiscovery? = null
+    private var immersiveEnabled: Boolean = true
     private val assetHost = "appassets.androidplatform.net"
     private val embeddedFallbackUrl = "https://appassets.androidplatform.net/assets/www/index.html${defaultReceiverQuery}"
     private val configuredServerUrl = "${configuredServerUrl}"
@@ -456,12 +457,13 @@ ${keepAwakeFlag}
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
+        if (hasFocus && immersiveEnabled) {
             window.decorView.post { hideSystemBars() }
         }
     }
 
     private fun hideSystemBars() {
+        immersiveEnabled = true
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 window.setDecorFitsSystemWindows(false)
@@ -484,6 +486,35 @@ ${keepAwakeFlag}
         } catch (_: Throwable) {
             // Safe fallback on OEM ROMs where insetsController is unavailable
         }
+    }
+
+    private fun showSystemBars() {
+        immersiveEnabled = false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(true)
+                window.insetsController?.show(
+                    WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars()
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        } catch (_: Throwable) {
+            // Safe fallback on OEM ROMs
+        }
+    }
+
+    private fun applyImmersiveFullscreen(enabled: Boolean): Boolean {
+        immersiveEnabled = enabled
+        runOnUiThread {
+            if (enabled) {
+                hideSystemBars()
+            } else {
+                showSystemBars()
+            }
+        }
+        return immersiveEnabled
     }
 
     override fun onDestroy() {
@@ -594,6 +625,21 @@ ${keepAwakeFlag}
                     activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun isImmersiveFullscreen(): Boolean {
+            return activity.immersiveEnabled
+        }
+
+        @JavascriptInterface
+        fun setImmersiveFullscreen(enabled: Boolean): Boolean {
+            return activity.applyImmersiveFullscreen(enabled)
+        }
+
+        @JavascriptInterface
+        fun toggleSystemBars(): Boolean {
+            return activity.applyImmersiveFullscreen(!activity.immersiveEnabled)
         }
 
         @JavascriptInterface
@@ -824,6 +870,7 @@ class LocalLanServer(
     private val allClients: MutableSet<WsClient> = Collections.newSetFromMap(ConcurrentHashMap())
     private val rooms = ConcurrentHashMap<String, RoomEntry>()
     private val mirrorChannels = ConcurrentHashMap<String, MirrorChannel>()
+    private val stoppedByReceiverUntil = ConcurrentHashMap<String, Long>()
     private val clientMeta = ConcurrentHashMap<WsClient, ClientMeta>()
     private val executor = Executors.newCachedThreadPool(ThreadFactory { runnable ->
         Thread(runnable, "AirCast-LAN-Worker").apply { isDaemon = true }
@@ -983,7 +1030,7 @@ class LocalLanServer(
                 }
 
                 if (rawPath == "/api/mirror/stop" && (method == "POST" || method == "GET")) {
-                    handleMirrorStop(queryParams["pin"], output)
+                    handleMirrorStop(queryParams["pin"], queryParams["by"], output)
                     break
                 }
 
@@ -1595,6 +1642,13 @@ class LocalLanServer(
             return false
         }
 
+        val pausedUntil = stoppedByReceiverUntil[pin]
+        if (pausedUntil != null && System.currentTimeMillis() < pausedUntil) {
+            sendJson(output, "410 Gone", JSONObject().put("ok", false).put("stopped", true), true, keepAlive = false)
+            return false
+        }
+        stoppedByReceiverUntil.remove(pin)
+
         val senderName = rawName?.trim()?.take(48)?.ifEmpty { "Android Phone" } ?: "Android Phone"
         val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
         val wasActive: Boolean
@@ -1650,6 +1704,12 @@ class LocalLanServer(
         val pcmBytes = ByteArray(contentLength)
         if (!readExact(input, pcmBytes, contentLength)) {
             sendJson(output, "400 Bad Request", JSONObject().put("error", "Incomplete audio"), true, keepAlive = false)
+            return false
+        }
+
+        val pausedUntil = stoppedByReceiverUntil[pin]
+        if (pausedUntil != null && System.currentTimeMillis() < pausedUntil) {
+            sendJson(output, "410 Gone", JSONObject().put("ok", false).put("stopped", true), true, keepAlive = false)
             return false
         }
 
@@ -1793,9 +1853,14 @@ class LocalLanServer(
         }
     }
 
-    private fun handleMirrorStop(rawPin: String?, output: OutputStream) {
+    private fun handleMirrorStop(rawPin: String?, rawBy: String?, output: OutputStream) {
         val pin = normalizePin(rawPin)
         if (pin.isNotEmpty()) {
+            if (rawBy == "receiver") {
+                stoppedByReceiverUntil[pin] = System.currentTimeMillis() + 2500L
+            } else {
+                stoppedByReceiverUntil.remove(pin)
+            }
             val channel = mirrorChannels.remove(pin)
             if (channel != null) {
                 synchronized(channel.lock) {
@@ -1943,6 +2008,10 @@ class ScreenCaptureService : Service() {
         private var input: BufferedInputStream? = null
         private var output: OutputStream? = null
 
+        @Volatile
+        var lastStatusCode: Int = 0
+            private set
+
         fun post(payload: ByteArray): Boolean {
             if (!isPlainHttp) return postViaHttpUrlConnection(payload)
 
@@ -1965,10 +2034,12 @@ class ScreenCaptureService : Service() {
                     out.flush()
 
                     val statusCode = readHttpResponse(inp)
+                    lastStatusCode = statusCode
                     if (statusCode in 200..299) return true
                     close()
                     if (statusCode in 400..499) return false
                 } catch (_: Throwable) {
+                    lastStatusCode = 0
                     close()
                     if (attempt == 1) return false
                 }
@@ -2062,8 +2133,11 @@ class ScreenCaptureService : Service() {
                     os.write(payload)
                     os.flush()
                 }
-                conn.responseCode in 200..299
+                val code = conn.responseCode
+                lastStatusCode = code
+                code in 200..299
             } catch (_: Throwable) {
+                lastStatusCode = 0
                 false
             } finally {
                 try {
@@ -2476,6 +2550,11 @@ class ScreenCaptureService : Service() {
 
                 if (poster.post(frame)) {
                     consecutiveFailures = 0
+                } else if (poster.lastStatusCode == 410) {
+                    stateListener?.invoke("idle", "Receiver disconnected")
+                    stopCaptureInternal(notifyServer = false, message = "Receiver disconnected")
+                    stopSelf()
+                    return
                 } else {
                     consecutiveFailures++
                 }

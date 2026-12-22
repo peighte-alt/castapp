@@ -3,6 +3,8 @@ import {
   Check,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   Globe,
   Laptop,
   Loader2,
@@ -63,6 +65,14 @@ const COPY = {
     zoomIn: 'ពង្រីក',
     zoomOut: 'បង្រួម',
     resetZoom: 'កំណត់ដើម',
+    hideBar: 'លាក់របា',
+    showBar: 'បង្ហាញរបា',
+    barHiddenHint: 'ចុចអេក្រង់ ឬប៊ូតុង 👁 ដើម្បីបង្ហាញរបា',
+    mutedMsg: 'បានបិទសំឡេង',
+    unmutedMsg: 'បានបើកសំឡេង',
+    fullscreenOn: 'ពេញអេក្រង់',
+    fullscreenOff: 'បង្ហាញរបាប្រព័ន្ធ',
+    fullscreenUnsupported: 'ឧបករណ៍នេះកំពុងបង្ហាញពេញអេក្រង់រួចហើយ',
   },
   en: {
     title: 'Wireless Projection',
@@ -94,6 +104,14 @@ const COPY = {
     zoomIn: 'Zoom In',
     zoomOut: 'Zoom Out',
     resetZoom: 'Reset Zoom',
+    hideBar: 'Hide bar',
+    showBar: 'Show bar',
+    barHiddenHint: 'Tap screen or press 👁 to show bar',
+    mutedMsg: 'Muted',
+    unmutedMsg: 'Sound on',
+    fullscreenOn: 'Fullscreen on',
+    fullscreenOff: 'System bars shown',
+    fullscreenUnsupported: 'Fullscreen already active',
   },
 };
 
@@ -149,10 +167,22 @@ export default function App() {
     return 'contain';
   });
   const [displayZoom, setDisplayZoom] = useState<number>(1);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showToolbar, setShowToolbar] = useState<boolean>(true);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.AndroidTVBridge?.isImmersiveFullscreen) {
+      try {
+        return Boolean(window.AndroidTVBridge.isImmersiveFullscreen());
+      } catch {
+        return true;
+      }
+    }
+    return false;
+  });
   const [downloadingZip, setDownloadingZip] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const hideBtnRef = useRef<HTMLButtonElement | null>(null);
+  const restoreBtnRef = useRef<HTMLButtonElement | null>(null);
   const receiveVideoRef = useRef<HTMLVideoElement | null>(null);
   const receiveStreamRef = useRef<MediaStream | null>(null);
   const [receiveStreamVersion, setReceiveStreamVersion] = useState(0);
@@ -160,6 +190,8 @@ export default function App() {
   const sendPcRef = useRef<RTCPeerConnection | null>(null);
   const receivePcRef = useRef<RTCPeerConnection | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const isMutedRef = useRef<boolean>(false);
   const audioAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -317,6 +349,7 @@ export default function App() {
       audioAbortRef.current.abort();
       audioAbortRef.current = null;
     }
+    gainNodeRef.current = null;
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
@@ -334,12 +367,13 @@ export default function App() {
       receiveVideoRef.current.srcObject = null;
     }
     if (receiveMode === 'mjpeg') {
-      fetch(`/api/mirror/stop?pin=${encodeURIComponent(selfPin)}`, { method: 'POST' }).catch(
-        () => {}
-      );
+      fetch(`/api/mirror/stop?pin=${encodeURIComponent(selfPin)}&by=receiver`, {
+        method: 'POST',
+      }).catch(() => {});
     }
     setMjpegUrl('');
     setAudioStreamUrl('');
+    setShowToolbar(true);
     setReceiveMode('idle');
     setReceiveFrom('');
   }, [receiveMode, selfPin, stopPcmAudio]);
@@ -384,6 +418,7 @@ export default function App() {
       }
       setReceiveMode('mjpeg');
       setReceiveFrom(senderLabel);
+      setShowToolbar(true);
       setShowHelp(false);
       return;
     }
@@ -423,6 +458,7 @@ export default function App() {
               setReceiveStreamVersion((v) => v + 1);
               setReceiveMode('webrtc');
               setReceiveFrom(senderLabel);
+              setShowToolbar(true);
               setShowHelp(false);
             }
           };
@@ -567,9 +603,20 @@ export default function App() {
     t.stoppedMsg,
   ]);
 
+  // Keep mute state applied instantaneously via GainNode without tearing down audio stream
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+    if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = isMuted ? 0 : 1;
+    }
+    if (!isMuted && audioCtxRef.current?.state === 'suspended') {
+      audioCtxRef.current.resume().catch(() => {});
+    }
+  }, [isMuted]);
+
   // Low-latency PCM16 live audio player for native Android casts
   useEffect(() => {
-    if (receiveMode !== 'mjpeg' || !audioStreamUrl || isMuted) {
+    if (receiveMode !== 'mjpeg' || !audioStreamUrl) {
       stopPcmAudio();
       return;
     }
@@ -583,7 +630,11 @@ export default function App() {
     if (!AudioContextCtor) return;
 
     const ctx = new AudioContextCtor({ latencyHint: 'interactive' });
+    const gainNode = ctx.createGain();
+    gainNode.gain.value = isMutedRef.current ? 0 : 1;
+    gainNode.connect(ctx.destination);
     audioCtxRef.current = ctx;
+    gainNodeRef.current = gainNode;
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
@@ -642,7 +693,7 @@ export default function App() {
 
           const src = ctx.createBufferSource();
           src.buffer = audioBuf;
-          src.connect(ctx.destination);
+          src.connect(gainNode);
 
           const now = ctx.currentTime;
           // Tight sync clamp: jump to live edge if lag exceeds 0.18s or underflows
@@ -660,10 +711,11 @@ export default function App() {
     return () => {
       controller.abort();
       if (audioAbortRef.current === controller) audioAbortRef.current = null;
+      if (gainNodeRef.current === gainNode) gainNodeRef.current = null;
       ctx.close().catch(() => {});
       if (audioCtxRef.current === ctx) audioCtxRef.current = null;
     };
-  }, [receiveMode, audioStreamUrl, isMuted, audioMeta.sampleRate, audioMeta.channels, stopPcmAudio]);
+  }, [receiveMode, audioStreamUrl, audioMeta.sampleRate, audioMeta.channels, stopPcmAudio]);
 
   // One-tap project to any discovered device
   const handleSelectDevice = async (peer: DiscoveredPeer) => {
@@ -778,14 +830,67 @@ export default function App() {
   };
 
   const toggleFullscreen = () => {
-    const el = stageRef.current;
+    // Inside Android TV / phone APK -> toggle native Android immersive system bars!
+    if (window.AndroidTVBridge?.toggleSystemBars) {
+      try {
+        const nextFs = Boolean(window.AndroidTVBridge.toggleSystemBars());
+        setIsFullscreen(nextFs);
+        showToast(nextFs ? t.fullscreenOn : t.fullscreenOff, 'info');
+        return;
+      } catch {
+        // fall through to browser API
+      }
+    }
+
+    const el = stageRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
     if (!el) return;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
+    if (!document.fullscreenElement && !doc.webkitFullscreenElement) {
+      if (typeof el.requestFullscreen === 'function') {
+        el.requestFullscreen().catch(() => showToast(t.fullscreenUnsupported, 'info'));
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        Promise.resolve(el.webkitRequestFullscreen()).catch(() =>
+          showToast(t.fullscreenUnsupported, 'info')
+        );
+      } else {
+        showToast(t.fullscreenUnsupported, 'info');
+      }
+    } else if (typeof document.exitFullscreen === 'function') {
+      document.exitFullscreen().catch(() => {});
+    } else if (typeof doc.webkitExitFullscreen === 'function') {
+      Promise.resolve(doc.webkitExitFullscreen()).catch(() => {});
     }
   };
+
+  const toggleMute = () => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      showToast(next ? t.mutedMsg : t.unmutedMsg, 'info');
+      return next;
+    });
+  };
+
+  const hideToolbar = () => {
+    setShowToolbar(false);
+    showToast(t.barHiddenHint, 'info');
+    window.requestAnimationFrame(() => {
+      restoreBtnRef.current?.focus();
+    });
+  };
+
+  const revealToolbar = useCallback((focusHide = false) => {
+    setShowToolbar(true);
+    if (focusHide) {
+      window.requestAnimationFrame(() => {
+        hideBtnRef.current?.focus();
+      });
+    }
+  }, []);
 
   const cycleDisplayMode = () => {
     setDisplayMode((prev) => {
@@ -801,11 +906,18 @@ export default function App() {
     });
   };
 
-  const adjustZoom = (delta: number) => {
-    setDisplayZoom((prev) => Math.max(0.8, Math.min(2, Math.round((prev + delta) * 10) / 10)));
-  };
+  const adjustZoom = useCallback(
+    (delta: number) => {
+      setDisplayZoom((prev) => {
+        const next = Math.max(0.5, Math.min(2, Math.round((prev + delta) * 10) / 10));
+        showToast(`${Math.round(next * 100)}%`, 'info');
+        return next;
+      });
+    },
+    [showToast]
+  );
 
-  const resetDisplay = () => {
+  const resetDisplay = useCallback(() => {
     setDisplayZoom(1);
     setDisplayMode('contain');
     try {
@@ -814,12 +926,20 @@ export default function App() {
       // ignore
     }
     showToast(`${t.fitMode} • 100%`, 'info');
-  };
+  }, [showToast, t.fitMode]);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      if (window.AndroidTVBridge?.isImmersiveFullscreen) return;
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -833,7 +953,26 @@ export default function App() {
           stopReceiving();
         }
       } else if (receiveMode !== 'idle') {
-        if (e.key === '+' || e.key === '=') {
+        if (e.key === 'h' || e.key === 'H' || e.key === 'ContextMenu') {
+          e.preventDefault();
+          setShowToolbar((prev) => {
+            const next = !prev;
+            if (!next) {
+              window.requestAnimationFrame(() => restoreBtnRef.current?.focus());
+            } else {
+              window.requestAnimationFrame(() => hideBtnRef.current?.focus());
+            }
+            return next;
+          });
+        } else if (
+          !showToolbar &&
+          (e.key === 'Enter' ||
+            e.key === ' ' ||
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown')
+        ) {
+          revealToolbar(true);
+        } else if (e.key === '+' || e.key === '=') {
           adjustZoom(0.1);
         } else if (e.key === '-') {
           adjustZoom(-0.1);
@@ -844,7 +983,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showHelp, receiveMode, stopReceiving]);
+  }, [showHelp, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
 
   useEffect(() => {
     return () => {
@@ -903,6 +1042,9 @@ export default function App() {
             if (audioCtxRef.current?.state === 'suspended') {
               audioCtxRef.current.resume().catch(() => {});
             }
+            if (!showToolbar) {
+              revealToolbar(false);
+            }
           }}
           className="ac-stage"
         >
@@ -911,7 +1053,10 @@ export default function App() {
               src={mjpegUrl}
               alt={receiveFrom}
               className={`ac-media ${mediaFitClass}`}
-              style={{ transform: `scale(${displayZoom})` }}
+              style={{
+                transform: `scale(${displayZoom})`,
+                WebkitTransform: `scale(${displayZoom})`,
+              }}
             />
           )}
 
@@ -922,110 +1067,146 @@ export default function App() {
               playsInline
               muted={isMuted}
               className={`ac-media ${mediaFitClass}`}
-              style={{ transform: `scale(${displayZoom})` }}
+              style={{
+                transform: `scale(${displayZoom})`,
+                WebkitTransform: `scale(${displayZoom})`,
+              }}
             />
           )}
 
-          {/* Compact Floating TV Control Bar (D-Pad friendly & legacy WebView safe) */}
-          <div onClick={(e) => e.stopPropagation()} className="ac-toolbar">
-            <span className="ac-tool-label">
-              <span className="ac-dot-live" />
-              <span className="ac-tool-label-text">{t.receivingFrom(receiveFrom)}</span>
-            </span>
-
+          {/* Subtle Corner Show-Bar Button when toolbar is hidden */}
+          {!showToolbar && (
             <button
+              ref={restoreBtnRef}
               type="button"
-              onClick={() => adjustZoom(-0.1)}
-              aria-label={t.zoomOut}
-              title={t.zoomOut}
-              className="ac-tool-btn"
-            >
-              <ZoomOut className="ac-icon-sm" />
-            </button>
-            <button
-              type="button"
-              onClick={resetDisplay}
-              aria-label={t.resetZoom}
-              title={t.resetZoom}
-              className="ac-tool-pct"
-            >
-              {Math.round(displayZoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => adjustZoom(0.1)}
-              aria-label={t.zoomIn}
-              title={t.zoomIn}
-              className="ac-tool-btn"
-            >
-              <ZoomIn className="ac-icon-sm" />
-            </button>
-
-            <button
-              type="button"
-              onClick={cycleDisplayMode}
-              aria-label={
-                displayMode === 'contain'
-                  ? t.fitMode
-                  : displayMode === 'cover'
-                  ? t.coverMode
-                  : t.stretchMode
-              }
-              className="ac-tool-mode"
-            >
-              <Scaling className="ac-icon-sm ac-icon-sky" />
-              <span className="ac-tool-mode-text">
-                {displayMode === 'contain'
-                  ? t.fitMode
-                  : displayMode === 'cover'
-                  ? t.coverMode
-                  : t.stretchMode}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setIsMuted((m) => {
-                  const next = !m;
-                  if (!next && audioCtxRef.current?.state === 'suspended') {
-                    audioCtxRef.current.resume().catch(() => {});
-                  }
-                  return next;
-                });
+              onClick={(e) => {
+                e.stopPropagation();
+                revealToolbar(true);
               }}
-              aria-label="Mute"
-              className="ac-tool-btn"
+              aria-label={t.showBar}
+              title={t.showBar}
+              className="ac-toolbar-restore"
             >
-              {isMuted ? (
-                <VolumeX className="ac-icon-sm ac-icon-rose" />
-              ) : (
-                <Volume2 className="ac-icon-sm" />
-              )}
+              <Eye className="ac-icon-sm" />
             </button>
+          )}
 
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              aria-label="Fullscreen"
-              className="ac-tool-btn"
-            >
-              {isFullscreen ? (
-                <Minimize className="ac-icon-sm" />
-              ) : (
-                <Maximize className="ac-icon-sm" />
-              )}
-            </button>
+          {/* Compact Floating TV Control Bar (D-Pad friendly & legacy WebView safe) */}
+          {showToolbar && (
+            <div onClick={(e) => e.stopPropagation()} className="ac-toolbar">
+              <span className="ac-tool-label">
+                <span className="ac-dot-live" />
+                <span className="ac-tool-label-text">{t.receivingFrom(receiveFrom)}</span>
+              </span>
 
-            <button
-              type="button"
-              onClick={stopReceiving}
-              className="ac-tool-danger"
-            >
-              <Power className="ac-icon-sm" />
-              <span className="ac-tool-mode-text">{t.disconnect}</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => adjustZoom(-0.1)}
+                aria-label={t.zoomOut}
+                title={t.zoomOut}
+                className="ac-tool-btn"
+              >
+                <ZoomOut className="ac-icon-sm" />
+              </button>
+              <button
+                type="button"
+                onClick={resetDisplay}
+                aria-label={t.resetZoom}
+                title={t.resetZoom}
+                className="ac-tool-pct"
+              >
+                {Math.round(displayZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => adjustZoom(0.1)}
+                aria-label={t.zoomIn}
+                title={t.zoomIn}
+                className="ac-tool-btn"
+              >
+                <ZoomIn className="ac-icon-sm" />
+              </button>
+
+              <button
+                type="button"
+                onClick={cycleDisplayMode}
+                aria-label={
+                  displayMode === 'contain'
+                    ? t.fitMode
+                    : displayMode === 'cover'
+                    ? t.coverMode
+                    : t.stretchMode
+                }
+                title={
+                  displayMode === 'contain'
+                    ? t.fitMode
+                    : displayMode === 'cover'
+                    ? t.coverMode
+                    : t.stretchMode
+                }
+                className="ac-tool-mode"
+              >
+                <Scaling className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-tool-mode-text">
+                  {displayMode === 'contain'
+                    ? t.fitMode
+                    : displayMode === 'cover'
+                    ? t.coverMode
+                    : t.stretchMode}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleMute}
+                aria-label={isMuted ? t.unmutedMsg : t.mutedMsg}
+                title={isMuted ? t.unmutedMsg : t.mutedMsg}
+                className="ac-tool-btn"
+              >
+                {isMuted ? (
+                  <VolumeX className="ac-icon-sm ac-icon-rose" />
+                ) : (
+                  <Volume2 className="ac-icon-sm" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                aria-label={isFullscreen ? t.fullscreenOff : t.fullscreenOn}
+                title={isFullscreen ? t.fullscreenOff : t.fullscreenOn}
+                className="ac-tool-btn"
+              >
+                {isFullscreen ? (
+                  <Minimize className="ac-icon-sm" />
+                ) : (
+                  <Maximize className="ac-icon-sm" />
+                )}
+              </button>
+
+              <button
+                ref={hideBtnRef}
+                type="button"
+                onClick={hideToolbar}
+                aria-label={t.hideBar}
+                title={t.hideBar}
+                className="ac-tool-btn"
+              >
+                <EyeOff className="ac-icon-sm" />
+              </button>
+
+              <button
+                type="button"
+                onClick={stopReceiving}
+                aria-label={t.disconnect}
+                title={t.disconnect}
+                className="ac-tool-danger"
+              >
+                <Power className="ac-icon-sm" />
+                <span className="ac-tool-mode-text">{t.disconnect}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
