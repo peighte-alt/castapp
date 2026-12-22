@@ -8,6 +8,11 @@ export interface SignalMessage {
   role?: string;
   receiverName?: string;
   senderName?: string;
+  streamUrl?: string;
+  audioUrl?: string;
+  hasAudio?: boolean;
+  sampleRate?: number;
+  channels?: number;
   payload?: unknown;
   rooms?: ActiveRoom[];
   message?: string;

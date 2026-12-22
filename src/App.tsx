@@ -35,7 +35,7 @@ const COPY = {
     foundMany: (n: number) => `រកឃើញ ${n} ឧបករណ៍ — ចុចដើម្បីបញ្ចាំង`,
     connecting: (name: string) => `កំពុងភ្ជាប់ទៅ ${name}...`,
     projecting: (name: string) => `កំពុងបញ្ចាំងទៅ ${name}`,
-    hint: 'ត្រូវប្រាកដថាឧបករណ៍ទាំងពីរភ្ជាប់ Wi-Fi តែមួយ និងបានបើកកម្មវិធីនេះ។',
+    hint: 'ត្រូវប្រាកដថាឧបករណ៍ទាំងពីរភ្ជាប់ Wi-Fi ឬ Hotspot តែមួយ និងបានបើកកម្មវិធីនេះ។',
     cancel: 'បោះបង់',
     stop: 'បញ្ឈប់',
     help: 'ជំនួយ',
@@ -60,7 +60,7 @@ const COPY = {
     foundMany: (n: number) => `${n} device${n === 1 ? '' : 's'} found — tap to cast`,
     connecting: (name: string) => `Connecting to ${name}...`,
     projecting: (name: string) => `Projecting to ${name}`,
-    hint: 'Make sure projection is open on the other device on the same Wi-Fi.',
+    hint: 'Make sure both devices are on the same Wi-Fi or Hotspot with projection open.',
     cancel: 'Cancel',
     stop: 'Stop',
     help: 'Help',
@@ -117,6 +117,11 @@ export default function App() {
   const [receiveMode, setReceiveMode] = useState<'idle' | 'webrtc' | 'mjpeg'>('idle');
   const [receiveFrom, setReceiveFrom] = useState('');
   const [mjpegUrl, setMjpegUrl] = useState('');
+  const [audioStreamUrl, setAudioStreamUrl] = useState('');
+  const [audioMeta, setAudioMeta] = useState<{ sampleRate: number; channels: number }>({
+    sampleRate: 44100,
+    channels: 2,
+  });
   const [isMuted, setIsMuted] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
@@ -125,6 +130,8 @@ export default function App() {
   const sendStreamRef = useRef<MediaStream | null>(null);
   const sendPcRef = useRef<RTCPeerConnection | null>(null);
   const receivePcRef = useRef<RTCPeerConnection | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const { isInstallable, isInstalled, install } = usePWAInstall();
@@ -276,7 +283,19 @@ export default function App() {
     return Array.from(map.values());
   }, [udpPeers, rooms, selfPin, networkInfo]);
 
+  const stopPcmAudio = useCallback(() => {
+    if (audioAbortRef.current) {
+      audioAbortRef.current.abort();
+      audioAbortRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+  }, []);
+
   const stopReceiving = useCallback(() => {
+    stopPcmAudio();
     if (receivePcRef.current) {
       receivePcRef.current.close();
       receivePcRef.current = null;
@@ -290,9 +309,10 @@ export default function App() {
       );
     }
     setMjpegUrl('');
+    setAudioStreamUrl('');
     setReceiveMode('idle');
     setReceiveFrom('');
-  }, [receiveMode, selfPin]);
+  }, [receiveMode, selfPin, stopPcmAudio]);
 
   const stopCasting = useCallback(() => {
     if (nativeCasting || window.AndroidTVBridge?.isNativeScreenCasting?.()) {
@@ -316,22 +336,43 @@ export default function App() {
   useEffect(() => {
     if (!latestSignal) return;
 
-    // 1. Receiving native Android MJPEG stream
+    // 1. Receiving native Android MJPEG video + PCM16 audio stream
     if (latestSignal.type === 'mirror:started') {
       const senderLabel = latestSignal.senderName || 'Android Phone';
       const streamPath =
-        (latestSignal as SignalMessage & { streamUrl?: string }).streamUrl ||
-        `/api/mirror/stream?pin=${encodeURIComponent(selfPin)}`;
+        latestSignal.streamUrl || `/api/mirror/stream?pin=${encodeURIComponent(selfPin)}`;
       const sep = streamPath.includes('?') ? '&' : '?';
       setMjpegUrl(`${streamPath}${sep}t=${Date.now()}`);
+      if (latestSignal.audioUrl) {
+        setAudioStreamUrl(latestSignal.audioUrl);
+        if (latestSignal.sampleRate || latestSignal.channels) {
+          setAudioMeta({
+            sampleRate: latestSignal.sampleRate || 44100,
+            channels: latestSignal.channels === 1 ? 1 : 2,
+          });
+        }
+      }
       setReceiveMode('mjpeg');
       setReceiveFrom(senderLabel);
       setShowHelp(false);
       return;
     }
 
+    if (latestSignal.type === 'mirror:audio-started') {
+      const url =
+        latestSignal.audioUrl || `/api/mirror/audio-stream?pin=${encodeURIComponent(selfPin)}`;
+      setAudioMeta({
+        sampleRate: latestSignal.sampleRate || 44100,
+        channels: latestSignal.channels === 1 ? 1 : 2,
+      });
+      setAudioStreamUrl(url);
+      return;
+    }
+
     if (latestSignal.type === 'mirror:stopped') {
+      stopPcmAudio();
       setMjpegUrl('');
+      setAudioStreamUrl('');
       setReceiveMode('idle');
       setReceiveFrom('');
       return;
@@ -397,7 +438,32 @@ export default function App() {
           if (sendPcRef.current) sendPcRef.current.close();
           const pc = new RTCPeerConnection(RTC_CONFIG);
           sendPcRef.current = pc;
-          stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+          stream.getTracks().forEach((tr) => {
+            if (tr.kind === 'video') {
+              try {
+                tr.contentHint = 'motion';
+              } catch {
+                // ignore
+              }
+            }
+            const sender = pc.addTrack(tr, stream);
+            try {
+              const params = sender.getParameters();
+              if (!params.encodings || params.encodings.length === 0) {
+                params.encodings = [{}];
+              }
+              if (tr.kind === 'video') {
+                params.encodings[0].maxBitrate = 8_000_000;
+                params.encodings[0].maxFramerate = 60;
+                params.degradationPreference = 'maintain-framerate';
+              } else if (tr.kind === 'audio') {
+                params.encodings[0].maxBitrate = 192_000;
+              }
+              sender.setParameters(params).catch(() => {});
+            } catch {
+              // ignore unsupported parameter tuning
+            }
+          });
 
           pc.onicecandidate = (event) => {
             if (event.candidate) {
@@ -465,23 +531,123 @@ export default function App() {
     sendSignal,
     stopCasting,
     stopReceiving,
+    stopPcmAudio,
     showToast,
     t.stoppedMsg,
   ]);
+
+  // Low-latency PCM16 live audio player for native Android casts
+  useEffect(() => {
+    if (receiveMode !== 'mjpeg' || !audioStreamUrl || isMuted) {
+      stopPcmAudio();
+      return;
+    }
+
+    const controller = new AbortController();
+    audioAbortRef.current = controller;
+
+    const AudioContextCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextCtor) return;
+
+    const ctx = new AudioContextCtor({ latencyHint: 'interactive' });
+    audioCtxRef.current = ctx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    let nextStartTime = 0;
+    let leftover = new Uint8Array(0);
+
+    (async () => {
+      try {
+        const sep = audioStreamUrl.includes('?') ? '&' : '?';
+        const res = await fetch(`${audioStreamUrl}${sep}t=${Date.now()}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!res.ok || !res.body) return;
+
+        const srHeader = Number(res.headers.get('X-Audio-Sample-Rate'));
+        const chHeader = Number(res.headers.get('X-Audio-Channels'));
+        const sampleRate =
+          srHeader === 48000 || srHeader === 44100 || srHeader === 24000 || srHeader === 16000
+            ? srHeader
+            : audioMeta.sampleRate;
+        const channels = chHeader === 1 || chHeader === 2 ? chHeader : audioMeta.channels;
+        const frameBytes = channels * 2; // 16-bit PCM per frame
+
+        const reader = res.body.getReader();
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done || !value) break;
+
+          const combined = new Uint8Array(leftover.length + value.length);
+          combined.set(leftover, 0);
+          combined.set(value, leftover.length);
+
+          const usableBytes = combined.length - (combined.length % frameBytes);
+          if (usableBytes <= 0) {
+            leftover = combined;
+            continue;
+          }
+          leftover = combined.slice(usableBytes);
+
+          const totalFrames = usableBytes / frameBytes;
+          const view = new DataView(combined.buffer, combined.byteOffset, usableBytes);
+          const audioBuf = ctx.createBuffer(channels, totalFrames, sampleRate);
+
+          for (let ch = 0; ch < channels; ch++) {
+            const channelData = audioBuf.getChannelData(ch);
+            for (let i = 0; i < totalFrames; i++) {
+              channelData[i] = view.getInt16(i * frameBytes + ch * 2, true) / 32768;
+            }
+          }
+
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+
+          const src = ctx.createBufferSource();
+          src.buffer = audioBuf;
+          src.connect(ctx.destination);
+
+          const now = ctx.currentTime;
+          // Tight sync clamp: jump to live edge if lag exceeds 0.18s or underflows
+          if (nextStartTime < now + 0.015 || nextStartTime - now > 0.18) {
+            nextStartTime = now + 0.035;
+          }
+          src.start(nextStartTime);
+          nextStartTime += audioBuf.duration;
+        }
+      } catch {
+        // stream aborted or disconnected
+      }
+    })();
+
+    return () => {
+      controller.abort();
+      if (audioAbortRef.current === controller) audioAbortRef.current = null;
+      ctx.close().catch(() => {});
+      if (audioCtxRef.current === ctx) audioCtxRef.current = null;
+    };
+  }, [receiveMode, audioStreamUrl, isMuted, audioMeta.sampleRate, audioMeta.channels, stopPcmAudio]);
 
   // One-tap project to any discovered device
   const handleSelectDevice = async (peer: DiscoveredPeer) => {
     setTargetName(peer.name);
     setCastState('connecting');
 
-    // Inside Android APK -> real native MediaProjection directly to peer's LAN server!
+    // Inside Android APK -> real native MediaProjection HD video + internal audio directly to peer's LAN server!
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
-      const serverUrl = peer.serverUrl || (peer.ip ? `http://${peer.ip}:${peer.port || 3000}` : window.location.origin);
+      const serverUrl =
+        peer.serverUrl || (peer.ip ? `http://${peer.ip}:${peer.port || 3000}` : window.location.origin);
       const started = window.AndroidTVBridge.startNativeScreenCast(
         serverUrl,
         peer.pin,
         deviceName,
-        'fast'
+        'hd'
       );
       if (!started) {
         setCastState('idle');
@@ -491,7 +657,7 @@ export default function App() {
       return;
     }
 
-    // Browser / Computer -> getDisplayMedia + WebRTC direct to peer's PIN!
+    // Browser / Computer -> crisp 1080p60 getDisplayMedia + stereo audio over WebRTC!
     if (!supportsDisplayMedia) {
       setCastState('idle');
       setTargetName('');
@@ -501,8 +667,16 @@ export default function App() {
 
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-        audio: true,
+        video: {
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          frameRate: { ideal: 60, max: 60 },
+        },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
       });
       sendStreamRef.current = stream;
       const track = stream.getVideoTracks()[0];
@@ -601,11 +775,12 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      stopPcmAudio();
       sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
       sendPcRef.current?.close();
       receivePcRef.current?.close();
     };
-  }, []);
+  }, [stopPcmAudio]);
 
   const isReceiving = receiveMode !== 'idle';
   const isCasting = castState === 'casting' || nativeCasting;
@@ -634,6 +809,11 @@ export default function App() {
       {/* Full-Viewport Receiver Screen (activates automatically when another device casts here) */}
       <div
         ref={stageRef}
+        onClick={() => {
+          if (audioCtxRef.current?.state === 'suspended') {
+            audioCtxRef.current.resume().catch(() => {});
+          }
+        }}
         className={`fixed inset-0 z-40 bg-black items-center justify-center ${
           isReceiving ? 'flex' : 'hidden'
         }`}
@@ -659,16 +839,23 @@ export default function App() {
           <span className="text-xs sm:text-sm text-white font-medium max-w-[140px] truncate">
             {t.receivingFrom(receiveFrom)}
           </span>
-          {receiveMode === 'webrtc' && (
-            <button
-              type="button"
-              onClick={() => setIsMuted((m) => !m)}
-              aria-label="Mute"
-              className="p-1.5 rounded-full hover:bg-white/15 text-slate-200 cursor-pointer"
-            >
-              {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsMuted((m) => {
+                const next = !m;
+                if (!next && audioCtxRef.current?.state === 'suspended') {
+                  audioCtxRef.current.resume().catch(() => {});
+                }
+                return next;
+              });
+            }}
+            aria-label="Mute"
+            className="p-1.5 rounded-full hover:bg-white/15 text-slate-200 cursor-pointer"
+          >
+            {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+          </button>
           <button
             type="button"
             onClick={toggleFullscreen}

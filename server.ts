@@ -161,12 +161,16 @@ app.get('/api/download/standalone-html', (_req, res) => {
   res.sendFile(filePath);
 });
 
-// Live MJPEG frame relay for native Android MediaProjection casting
+// Live MJPEG video + PCM16 audio relay for native Android MediaProjection casting
 interface MirrorChannel {
   active: boolean;
   senderName: string;
   latestFrame: Buffer | null;
   listeners: Set<express.Response>;
+  audioActive: boolean;
+  audioSampleRate: number;
+  audioChannels: number;
+  audioListeners: Set<express.Response>;
 }
 
 const mirrorChannels = new Map<string, MirrorChannel>();
@@ -174,7 +178,16 @@ const mirrorChannels = new Map<string, MirrorChannel>();
 function getOrCreateMirrorChannel(pin: string): MirrorChannel {
   let ch = mirrorChannels.get(pin);
   if (!ch) {
-    ch = { active: false, senderName: 'Android Phone', latestFrame: null, listeners: new Set() };
+    ch = {
+      active: false,
+      senderName: 'Android Phone',
+      latestFrame: null,
+      listeners: new Set(),
+      audioActive: false,
+      audioSampleRate: 44100,
+      audioChannels: 2,
+      audioListeners: new Set(),
+    };
     mirrorChannels.set(pin, ch);
   }
   return ch;
@@ -217,6 +230,10 @@ app.post(
         pin,
         senderName,
         streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}`,
+        audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}`,
+        hasAudio: true,
+        sampleRate: channel.audioSampleRate,
+        channels: channel.audioChannels,
       });
     }
 
@@ -231,6 +248,53 @@ app.post(
   }
 );
 
+app.post(
+  '/api/mirror/audio',
+  express.raw({ type: 'application/octet-stream', limit: '512kb' }),
+  (req, res) => {
+    const pin = normalizePin(req.query.pin);
+    if (!pin) {
+      res.status(400).json({ error: 'Invalid PIN' });
+      return;
+    }
+    const chunk = Buffer.isBuffer(req.body) ? req.body : null;
+    if (!chunk || chunk.length === 0) {
+      res.status(400).json({ error: 'Empty audio chunk' });
+      return;
+    }
+
+    const srRaw = Number(req.query.sr);
+    const chRaw = Number(req.query.ch);
+    const sampleRate = srRaw === 48000 || srRaw === 44100 || srRaw === 24000 || srRaw === 16000 ? srRaw : 44100;
+    const channels = chRaw === 1 ? 1 : 2;
+    const channel = getOrCreateMirrorChannel(pin);
+    const wasAudioActive = channel.audioActive;
+    channel.audioActive = true;
+    channel.audioSampleRate = sampleRate;
+    channel.audioChannels = channels;
+
+    if (!wasAudioActive) {
+      const room = rooms.get(pin);
+      sendJson(room?.receiver || null, {
+        type: 'mirror:audio-started',
+        pin,
+        audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}&sr=${sampleRate}&ch=${channels}`,
+        sampleRate,
+        channels,
+      });
+    }
+
+    for (const clientRes of Array.from(channel.audioListeners)) {
+      try {
+        clientRes.write(chunk);
+      } catch {
+        channel.audioListeners.delete(clientRes);
+      }
+    }
+    res.json({ ok: true });
+  }
+);
+
 app.get('/api/mirror/stream', (req, res) => {
   const pin = normalizePin(req.query.pin);
   if (!pin) {
@@ -238,6 +302,7 @@ app.get('/api/mirror/stream', (req, res) => {
     return;
   }
   const channel = getOrCreateMirrorChannel(pin);
+  req.socket.setNoDelay(true);
   res.writeHead(200, {
     'Content-Type': 'multipart/x-mixed-replace; boundary=aircastframe',
     'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -260,12 +325,38 @@ app.get('/api/mirror/stream', (req, res) => {
   });
 });
 
+app.get('/api/mirror/audio-stream', (req, res) => {
+  const pin = normalizePin(req.query.pin);
+  if (!pin) {
+    res.status(400).json({ error: 'Invalid PIN' });
+    return;
+  }
+  const channel = getOrCreateMirrorChannel(pin);
+  req.socket.setNoDelay(true);
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    Pragma: 'no-cache',
+    Connection: 'keep-alive',
+    'X-Audio-Sample-Rate': String(channel.audioSampleRate),
+    'X-Audio-Channels': String(channel.audioChannels),
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'X-Audio-Sample-Rate, X-Audio-Channels',
+  });
+  res.flushHeaders?.();
+  channel.audioListeners.add(res);
+  req.on('close', () => {
+    channel.audioListeners.delete(res);
+  });
+});
+
 app.post('/api/mirror/stop', (req, res) => {
   const pin = normalizePin(req.query.pin);
   if (pin) {
     const channel = mirrorChannels.get(pin);
     if (channel) {
       channel.active = false;
+      channel.audioActive = false;
       channel.latestFrame = null;
       for (const clientRes of Array.from(channel.listeners)) {
         try {
@@ -274,7 +365,15 @@ app.post('/api/mirror/stop', (req, res) => {
           // Ignore close error
         }
       }
+      for (const audioRes of Array.from(channel.audioListeners)) {
+        try {
+          audioRes.end();
+        } catch {
+          // Ignore close error
+        }
+      }
       channel.listeners.clear();
+      channel.audioListeners.clear();
       mirrorChannels.delete(pin);
     }
     const room = rooms.get(pin);

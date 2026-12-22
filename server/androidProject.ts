@@ -174,11 +174,13 @@ function generateMainActivityKt(config: AndroidProjectConfig): string {
 
   return `package ${pkg}
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.media.projection.MediaProjectionManager
@@ -219,7 +221,13 @@ class MainActivity : ComponentActivity() {
     private var pendingCastServerUrl: String = ""
     private var pendingCastPin: String = ""
     private var pendingCastSenderName: String = "Android Phone"
-    private var pendingCastQuality: String = "fast"
+    private var pendingCastQuality: String = "hd"
+
+    private val audioPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            // Proceed to MediaProjection regardless (with audio if granted, video-only if denied)
+            openMediaProjectionIntent()
+        }
 
     private val screenCaptureLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -390,6 +398,15 @@ ${keepAwakeFlag}
         }
     }
 
+    private fun openMediaProjectionIntent() {
+        try {
+            val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            screenCaptureLauncher.launch(pm.createScreenCaptureIntent())
+        } catch (e: Throwable) {
+            dispatchNativeCastState("error", e.localizedMessage ?: "Unable to request screen capture")
+        }
+    }
+
     private fun launchMediaProjectionPrompt(
         serverUrl: String,
         pin: String,
@@ -400,13 +417,18 @@ ${keepAwakeFlag}
             pendingCastServerUrl = serverUrl.trim()
             pendingCastPin = pin.trim()
             pendingCastSenderName = senderName.trim().ifEmpty { Build.MODEL ?: "Android Phone" }
-            pendingCastQuality = quality.trim().ifEmpty { "fast" }
-            val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            pendingCastQuality = quality.trim().ifEmpty { "hd" }
             runOnUiThread {
-                try {
-                    screenCaptureLauncher.launch(pm.createScreenCaptureIntent())
-                } catch (e: Throwable) {
-                    dispatchNativeCastState("error", e.localizedMessage ?: "Unable to request screen capture")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    try {
+                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } catch (_: Throwable) {
+                        openMediaProjectionIntent()
+                    }
+                } else {
+                    openMediaProjectionIntent()
                 }
             }
             true
@@ -784,9 +806,17 @@ class LocalLanServer(
         val lock = Object()
         @Volatile var seq: Long = 0L
         @Volatile var active: Boolean = false
+        @Volatile var stopped: Boolean = false
         @Volatile var latestFrame: ByteArray? = null
         @Volatile var senderName: String = "Android Phone"
         @Volatile var lastFrameAt: Long = 0L
+
+        val audioLock = Object()
+        @Volatile var audioSeq: Long = 0L
+        @Volatile var audioActive: Boolean = false
+        @Volatile var audioSampleRate: Int = 44100
+        @Volatile var audioChannels: Int = 2
+        @Volatile var latestAudio: ByteArray? = null
     }
 
     private val running = AtomicBoolean(false)
@@ -851,7 +881,13 @@ class LocalLanServer(
         for (channel in mirrorChannels.values) {
             synchronized(channel.lock) {
                 channel.active = false
+                channel.stopped = true
                 channel.lock.notifyAll()
+            }
+            synchronized(channel.audioLock) {
+                channel.audioActive = false
+                channel.stopped = true
+                channel.audioLock.notifyAll()
             }
         }
         mirrorChannels.clear()
@@ -864,70 +900,96 @@ class LocalLanServer(
     private fun handleConnection(socket: Socket) {
         try {
             socket.tcpNoDelay = true
+            try {
+                socket.sendBufferSize = 256 * 1024
+                socket.receiveBufferSize = 256 * 1024
+            } catch (_: Throwable) {
+            }
             socket.soTimeout = 15000
-            val input = BufferedInputStream(socket.getInputStream())
+            val input = BufferedInputStream(socket.getInputStream(), 32 * 1024)
             val output = socket.getOutputStream()
 
-            val headerText = readHttpHeaders(input) ?: run {
-                socket.close()
-                return
-            }
+            while (running.get()) {
+                val headerText = readHttpHeaders(input) ?: break
 
-            val lines = headerText.split("\\r\\n")
-            val requestLine = lines.firstOrNull()?.split(" ") ?: run {
-                socket.close()
-                return
-            }
-            if (requestLine.size < 2) {
-                socket.close()
-                return
-            }
+                val lines = headerText.split("\\r\\n")
+                val requestLine = lines.firstOrNull()?.split(" ") ?: break
+                if (requestLine.size < 2) break
 
-            val method = requestLine[0].uppercase(Locale.US)
-            val fullTarget = requestLine[1]
-            val rawPath = fullTarget.substringBefore("?")
-            val queryParams = parseQueryParams(fullTarget.substringAfter("?", ""))
-            val headers = HashMap<String, String>()
-            for (i in 1 until lines.size) {
-                val line = lines[i]
-                val colon = line.indexOf(':')
-                if (colon > 0) {
-                    val key = line.substring(0, colon).trim().lowercase(Locale.US)
-                    val value = line.substring(colon + 1).trim()
-                    headers[key] = value
+                val method = requestLine[0].uppercase(Locale.US)
+                val fullTarget = requestLine[1]
+                val rawPath = fullTarget.substringBefore("?")
+                val queryParams = parseQueryParams(fullTarget.substringAfter("?", ""))
+                val headers = HashMap<String, String>()
+                for (i in 1 until lines.size) {
+                    val line = lines[i]
+                    val colon = line.indexOf(':')
+                    if (colon > 0) {
+                        val key = line.substring(0, colon).trim().lowercase(Locale.US)
+                        val value = line.substring(colon + 1).trim()
+                        headers[key] = value
+                    }
                 }
-            }
 
-            val upgrade = headers["upgrade"]?.lowercase(Locale.US)
-            if (rawPath == "/ws" && upgrade == "websocket") {
-                val wsKey = headers["sec-websocket-key"]
-                if (!wsKey.isNullOrBlank()) {
+                val upgrade = headers["upgrade"]?.lowercase(Locale.US)
+                if (rawPath == "/ws" && upgrade == "websocket") {
+                    val wsKey = headers["sec-websocket-key"]
+                    if (!wsKey.isNullOrBlank()) {
+                        socket.soTimeout = 0
+                        handleWebSocket(socket, input, output, wsKey)
+                        return
+                    }
+                }
+
+                if (rawPath == "/api/mirror/stream" && method == "GET") {
                     socket.soTimeout = 0
-                    handleWebSocket(socket, input, output, wsKey)
-                    return
+                    handleMirrorStream(queryParams["pin"], output)
+                    break
                 }
-            }
 
-            if (rawPath == "/api/mirror/stream" && method == "GET") {
-                socket.soTimeout = 0
-                handleMirrorStream(queryParams["pin"], output)
-                socket.close()
-                return
-            }
+                if (rawPath == "/api/mirror/audio-stream" && method == "GET") {
+                    socket.soTimeout = 0
+                    handleMirrorAudioStream(queryParams["pin"], output)
+                    break
+                }
 
-            if (rawPath == "/api/mirror/frame" && method == "POST") {
-                handleMirrorFrameUpload(queryParams["pin"], queryParams["name"], headers, input, output)
-                socket.close()
-                return
-            }
+                val wantKeepAlive = headers["connection"]?.lowercase(Locale.US) == "keep-alive"
 
-            if (rawPath == "/api/mirror/stop" && (method == "POST" || method == "GET")) {
-                handleMirrorStop(queryParams["pin"], output)
-                socket.close()
-                return
-            }
+                if (rawPath == "/api/mirror/frame" && method == "POST") {
+                    val ok = handleMirrorFrameUpload(
+                        queryParams["pin"],
+                        queryParams["name"],
+                        headers,
+                        input,
+                        output,
+                        wantKeepAlive
+                    )
+                    if (!wantKeepAlive || !ok) break
+                    continue
+                }
 
-            handleHttpRequest(method, rawPath, headers, output)
+                if (rawPath == "/api/mirror/audio" && method == "POST") {
+                    val ok = handleMirrorAudioUpload(
+                        queryParams["pin"],
+                        queryParams["sr"],
+                        queryParams["ch"],
+                        headers,
+                        input,
+                        output,
+                        wantKeepAlive
+                    )
+                    if (!wantKeepAlive || !ok) break
+                    continue
+                }
+
+                if (rawPath == "/api/mirror/stop" && (method == "POST" || method == "GET")) {
+                    handleMirrorStop(queryParams["pin"], output)
+                    break
+                }
+
+                handleHttpRequest(method, rawPath, headers, output)
+                break
+            }
             socket.close()
         } catch (_: Throwable) {
             try {
@@ -1086,7 +1148,13 @@ class LocalLanServer(
         }
     }
 
-    private fun sendJson(output: OutputStream, status: String, json: JSONObject, includeBody: Boolean) {
+    private fun sendJson(
+        output: OutputStream,
+        status: String,
+        json: JSONObject,
+        includeBody: Boolean,
+        keepAlive: Boolean = false
+    ) {
         sendHttpResponse(
             output,
             status,
@@ -1094,7 +1162,8 @@ class LocalLanServer(
             json.toString().toByteArray(Charsets.UTF_8),
             includeBody,
             cors = true,
-            cacheControl = "no-store"
+            cacheControl = "no-store",
+            keepAlive = keepAlive
         )
     }
 
@@ -1105,17 +1174,18 @@ class LocalLanServer(
         body: ByteArray,
         includeBody: Boolean,
         cors: Boolean = false,
-        cacheControl: String = "no-cache"
+        cacheControl: String = "no-cache",
+        keepAlive: Boolean = false
     ) {
         val sb = StringBuilder()
         sb.append("HTTP/1.1 ").append(status).append("\\r\\n")
         sb.append("Content-Type: ").append(contentType).append("\\r\\n")
         sb.append("Content-Length: ").append(body.size).append("\\r\\n")
         sb.append("Cache-Control: ").append(cacheControl).append("\\r\\n")
-        sb.append("Connection: close\\r\\n")
+        sb.append("Connection: ").append(if (keepAlive) "keep-alive" else "close").append("\\r\\n")
         if (cors) {
             sb.append("Access-Control-Allow-Origin: *\\r\\n")
-            sb.append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\\r\\n")
+            sb.append("Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\\r\\n")
             sb.append("Access-Control-Allow-Headers: Content-Type\\r\\n")
         }
         sb.append("\\r\\n")
@@ -1506,22 +1576,23 @@ class LocalLanServer(
         rawName: String?,
         headers: Map<String, String>,
         input: InputStream,
-        output: OutputStream
-    ) {
+        output: OutputStream,
+        keepAlive: Boolean
+    ): Boolean {
         val pin = normalizePin(rawPin)
         if (pin.isEmpty()) {
-            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true)
-            return
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true, keepAlive = false)
+            return false
         }
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
         if (contentLength <= 0 || contentLength > 4 * 1024 * 1024) {
-            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid frame size"), true)
-            return
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid frame size"), true, keepAlive = false)
+            return false
         }
         val frameBytes = ByteArray(contentLength)
         if (!readExact(input, frameBytes, contentLength)) {
-            sendJson(output, "400 Bad Request", JSONObject().put("error", "Incomplete frame"), true)
-            return
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Incomplete frame"), true, keepAlive = false)
+            return false
         }
 
         val senderName = rawName?.trim()?.take(48)?.ifEmpty { "Android Phone" } ?: "Android Phone"
@@ -1545,11 +1616,74 @@ class LocalLanServer(
                     .put("pin", pin)
                     .put("senderName", senderName)
                     .put("streamUrl", "/api/mirror/stream?pin=\$pin")
+                    .put("audioUrl", "/api/mirror/audio-stream?pin=\$pin")
+                    .put("hasAudio", true)
+                    .put("sampleRate", channel.audioSampleRate)
+                    .put("channels", channel.audioChannels)
                     .toString()
             )
         }
 
-        sendJson(output, "200 OK", JSONObject().put("ok", true), true)
+        sendJson(output, "200 OK", JSONObject().put("ok", true), true, keepAlive = keepAlive)
+        return true
+    }
+
+    private fun handleMirrorAudioUpload(
+        rawPin: String?,
+        rawSr: String?,
+        rawCh: String?,
+        headers: Map<String, String>,
+        input: InputStream,
+        output: OutputStream,
+        keepAlive: Boolean
+    ): Boolean {
+        val pin = normalizePin(rawPin)
+        if (pin.isEmpty()) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true, keepAlive = false)
+            return false
+        }
+        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (contentLength <= 0 || contentLength > 512 * 1024) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid audio size"), true, keepAlive = false)
+            return false
+        }
+        val pcmBytes = ByteArray(contentLength)
+        if (!readExact(input, pcmBytes, contentLength)) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Incomplete audio"), true, keepAlive = false)
+            return false
+        }
+
+        val sr = rawSr?.toIntOrNull() ?: 44100
+        val validSr = if (sr == 48000 || sr == 44100 || sr == 24000 || sr == 16000) sr else 44100
+        val ch = if (rawCh?.toIntOrNull() == 1) 1 else 2
+
+        val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
+        val wasAudioActive: Boolean
+        synchronized(channel.audioLock) {
+            wasAudioActive = channel.audioActive
+            channel.audioActive = true
+            channel.audioSampleRate = validSr
+            channel.audioChannels = ch
+            channel.latestAudio = pcmBytes
+            channel.audioSeq = channel.audioSeq + 1L
+            channel.audioLock.notifyAll()
+        }
+
+        if (!wasAudioActive) {
+            val room = rooms[pin]
+            room?.receiver?.sendText(
+                JSONObject()
+                    .put("type", "mirror:audio-started")
+                    .put("pin", pin)
+                    .put("audioUrl", "/api/mirror/audio-stream?pin=\$pin&sr=\$validSr&ch=\$ch")
+                    .put("sampleRate", validSr)
+                    .put("channels", ch)
+                    .toString()
+            )
+        }
+
+        sendJson(output, "200 OK", JSONObject().put("ok", true), true, keepAlive = keepAlive)
+        return true
     }
 
     private fun handleMirrorStream(rawPin: String?, output: OutputStream) {
@@ -1604,6 +1738,61 @@ class LocalLanServer(
         }
     }
 
+    private fun handleMirrorAudioStream(rawPin: String?, output: OutputStream) {
+        val pin = normalizePin(rawPin)
+        if (pin.isEmpty()) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true)
+            return
+        }
+        val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
+        val header = buildString {
+            append("HTTP/1.1 200 OK\\r\\n")
+            append("Content-Type: application/octet-stream\\r\\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\\r\\n")
+            append("Pragma: no-cache\\r\\n")
+            append("Connection: close\\r\\n")
+            append("X-Audio-Sample-Rate: ").append(channel.audioSampleRate).append("\\r\\n")
+            append("X-Audio-Channels: ").append(channel.audioChannels).append("\\r\\n")
+            append("Access-Control-Allow-Origin: *\\r\\n")
+            append("Access-Control-Expose-Headers: X-Audio-Sample-Rate, X-Audio-Channels\\r\\n")
+            append("\\r\\n")
+        }
+        try {
+            output.write(header.toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+
+            var lastSeq = channel.audioSeq
+            while (running.get()) {
+                var chunk: ByteArray? = null
+                synchronized(channel.audioLock) {
+                    if (channel.audioSeq == lastSeq) {
+                        try {
+                            channel.audioLock.wait(2000L)
+                        } catch (_: InterruptedException) {
+                            return
+                        }
+                    }
+                    if (channel.stopped) {
+                        return
+                    }
+                    if (!channel.active && !channel.audioActive && lastSeq != channel.audioSeq) {
+                        return
+                    }
+                    if (channel.audioSeq != lastSeq) {
+                        lastSeq = channel.audioSeq
+                        chunk = channel.latestAudio
+                    }
+                }
+                val bytes = chunk
+                if (bytes != null && bytes.isNotEmpty()) {
+                    output.write(bytes)
+                    output.flush()
+                }
+            }
+        } catch (_: IOException) {
+        }
+    }
+
     private fun handleMirrorStop(rawPin: String?, output: OutputStream) {
         val pin = normalizePin(rawPin)
         if (pin.isNotEmpty()) {
@@ -1611,8 +1800,15 @@ class LocalLanServer(
             if (channel != null) {
                 synchronized(channel.lock) {
                     channel.active = false
+                    channel.stopped = true
                     channel.latestFrame = null
                     channel.lock.notifyAll()
+                }
+                synchronized(channel.audioLock) {
+                    channel.audioActive = false
+                    channel.stopped = true
+                    channel.latestAudio = null
+                    channel.audioLock.notifyAll()
                 }
             }
             val room = rooms[pin]
@@ -1645,6 +1841,8 @@ function generateScreenCaptureServiceKt(config: AndroidProjectConfig): string {
   const pkg = config.packageId;
   return `package ${pkg}
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -1653,11 +1851,16 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -1668,10 +1871,17 @@ import android.os.IBinder
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
@@ -1679,8 +1889,8 @@ import kotlin.math.roundToInt
 
 /**
  * Native Android MediaProjection foreground service.
- * Captures the real device screen (even when backgrounded) and streams low-latency
- * JPEG frames directly to the target receiver's local Wi-Fi server.
+ * Streams crisp HD screen frames + internal device audio (Android 10+)
+ * over persistent keep-alive TCP sockets for low latency on local Wi-Fi/Hotspot.
  */
 class ScreenCaptureService : Service() {
 
@@ -1696,6 +1906,7 @@ class ScreenCaptureService : Service() {
 
         private const val CHANNEL_ID = "aircast_screen_mirror"
         private const val NOTIFICATION_ID = 3007
+        private const val AUDIO_SAMPLE_RATE = 44100
 
         @Volatile
         var isCapturing: Boolean = false
@@ -1710,12 +1921,179 @@ class ScreenCaptureService : Service() {
         var stateListener: ((String, String) -> Unit)? = null
     }
 
+    /**
+     * Lightweight persistent HTTP/1.1 keep-alive POST client for plain LAN HTTP URLs.
+     * Avoids repeated TCP 3-way handshakes per video frame and audio packet.
+     * Falls back transparently to HttpURLConnection for HTTPS endpoints.
+     */
+    private class FastHttpPoster(private val fullUrl: String, private val contentType: String) {
+        private val parsedUrl = URL(fullUrl)
+        private val isPlainHttp = parsedUrl.protocol.equals("http", ignoreCase = true)
+        private val host = parsedUrl.host
+        private val port = if (parsedUrl.port > 0) parsedUrl.port else 80
+        private val pathAndQuery = buildString {
+            append(if (parsedUrl.path.isNullOrEmpty()) "/" else parsedUrl.path)
+            if (!parsedUrl.query.isNullOrEmpty()) {
+                append('?').append(parsedUrl.query)
+            }
+        }
+        private val hostHeader = if (port == 80) host else "\$host:\$port"
+
+        private var socket: Socket? = null
+        private var input: BufferedInputStream? = null
+        private var output: OutputStream? = null
+
+        fun post(payload: ByteArray): Boolean {
+            if (!isPlainHttp) return postViaHttpUrlConnection(payload)
+
+            for (attempt in 0..1) {
+                try {
+                    val s = ensureSocket()
+                    val out = output ?: throw IllegalStateException("No output")
+                    val inp = input ?: throw IllegalStateException("No input")
+
+                    val header = buildString(192) {
+                        append("POST ").append(pathAndQuery).append(" HTTP/1.1\\r\\n")
+                        append("Host: ").append(hostHeader).append("\\r\\n")
+                        append("Content-Type: ").append(contentType).append("\\r\\n")
+                        append("Content-Length: ").append(payload.size).append("\\r\\n")
+                        append("Connection: keep-alive\\r\\n")
+                        append("\\r\\n")
+                    }
+                    out.write(header.toByteArray(Charsets.ISO_8859_1))
+                    out.write(payload)
+                    out.flush()
+
+                    val statusCode = readHttpResponse(inp)
+                    if (statusCode in 200..299) return true
+                    close()
+                    if (statusCode in 400..499) return false
+                } catch (_: Throwable) {
+                    close()
+                    if (attempt == 1) return false
+                }
+            }
+            return false
+        }
+
+        private fun ensureSocket(): Socket {
+            val current = socket
+            if (current != null && !current.isClosed && current.isConnected) {
+                return current
+            }
+            close()
+            val s = Socket()
+            s.tcpNoDelay = true
+            try {
+                s.sendBufferSize = 256 * 1024
+            } catch (_: Throwable) {
+            }
+            s.soTimeout = 3000
+            s.connect(InetSocketAddress(host, port), 2500)
+            socket = s
+            input = BufferedInputStream(s.getInputStream(), 8 * 1024)
+            output = s.getOutputStream()
+            return s
+        }
+
+        private fun readHttpResponse(inp: InputStream): Int {
+            val headerBuf = ByteArrayOutputStream(256)
+            var state = 0
+            while (headerBuf.size() < 8192) {
+                val b = inp.read()
+                if (b < 0) return -1
+                headerBuf.write(b)
+                state = when {
+                    state == 0 && b == '\\r'.code -> 1
+                    state == 1 && b == '\\n'.code -> 2
+                    state == 2 && b == '\\r'.code -> 3
+                    state == 3 && b == '\\n'.code -> break
+                    b == '\\r'.code -> 1
+                    else -> 0
+                }
+            }
+            val headerText = headerBuf.toString("ISO-8859-1")
+            val lines = headerText.split("\\r\\n")
+            val statusLine = lines.firstOrNull().orEmpty()
+            val parts = statusLine.split(" ")
+            val code = parts.getOrNull(1)?.toIntOrNull() ?: -1
+
+            var contentLen = 0
+            var shouldClose = false
+            for (i in 1 until lines.size) {
+                val line = lines[i]
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase(Locale.US)
+                    val value = line.substring(colon + 1).trim()
+                    if (key == "content-length") {
+                        contentLen = value.toIntOrNull() ?: 0
+                    } else if (key == "connection" && value.lowercase(Locale.US) == "close") {
+                        shouldClose = true
+                    }
+                }
+            }
+
+            if (contentLen > 0) {
+                val discard = ByteArray(minOf(contentLen, 1024))
+                var remaining = contentLen
+                while (remaining > 0) {
+                    val r = inp.read(discard, 0, minOf(remaining, discard.size))
+                    if (r < 0) break
+                    remaining -= r
+                }
+            }
+            if (shouldClose) close()
+            return code
+        }
+
+        private fun postViaHttpUrlConnection(payload: ByteArray): Boolean {
+            var conn: HttpURLConnection? = null
+            return try {
+                conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 2500
+                    readTimeout = 2500
+                    setRequestProperty("Content-Type", contentType)
+                    setFixedLengthStreamingMode(payload.size)
+                }
+                conn.outputStream.use { os ->
+                    os.write(payload)
+                    os.flush()
+                }
+                conn.responseCode in 200..299
+            } catch (_: Throwable) {
+                false
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        fun close() {
+            try {
+                socket?.close()
+            } catch (_: Throwable) {
+            }
+            socket = null
+            input = null
+            output = null
+        }
+    }
+
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var senderThread: Thread? = null
+    private var audioThread: Thread? = null
+    private var audioRecord: AudioRecord? = null
+    private var reusableRawBitmap: Bitmap? = null
+    private val reusableJpegOut = ByteArrayOutputStream(96 * 1024)
 
     private val running = AtomicBoolean(false)
     private val latestFrame = AtomicReference<ByteArray?>(null)
@@ -1724,9 +2102,9 @@ class ScreenCaptureService : Service() {
     private var targetServerUrl: String = ""
     private var targetPin: String = ""
     private var senderName: String = "Android Phone"
-    private var maxEdgePx: Int = 720
-    private var jpegQuality: Int = 60
-    private var minFrameIntervalMs: Long = 55L
+    private var maxEdgePx: Int = 1280
+    private var jpegQuality: Int = 82
+    private var minFrameIntervalMs: Long = 25L
     private var lastFrameCapturedAt: Long = 0L
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -1771,7 +2149,7 @@ class ScreenCaptureService : Service() {
                 senderName = rawName.trim().ifEmpty { Build.MODEL ?: "Android Phone" }
 
                 if (targetServerUrl.isEmpty() || targetPin.isEmpty()) {
-                    stateListener?.invoke("error", "Enter a valid receiver address and 6-digit PIN")
+                    stateListener?.invoke("error", "Invalid receiver address")
                     stopCaptureInternal(notifyServer = false, message = "Invalid target")
                     stopSelf()
                     return START_NOT_STICKY
@@ -1804,7 +2182,7 @@ class ScreenCaptureService : Service() {
                 "Screen Mirroring",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Active AirCast screen sharing session"
+                description = "Active AirCast screen and audio mirroring session"
             }
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
@@ -1826,8 +2204,8 @@ class ScreenCaptureService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("AirCast Mirroring Active")
-            .setContentText(if (pin.isNotBlank()) "Casting screen to PIN \$pin" else "Casting screen over Wi-Fi")
+            .setContentTitle("AirCast HD Mirroring Active")
+            .setContentText(if (pin.isNotBlank()) "Casting video + audio to \$pin" else "Casting over Wi-Fi")
             .setOngoing(true)
             .setContentIntent(openPendingIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPendingIntent)
@@ -1836,20 +2214,21 @@ class ScreenCaptureService : Service() {
 
     private fun configureQuality(preset: String) {
         when (preset) {
-            "hd" -> {
+            "fast" -> {
                 maxEdgePx = 1080
-                jpegQuality = 68
-                minFrameIntervalMs = 66L
+                jpegQuality = 75
+                minFrameIntervalMs = 28L
             }
             "saver" -> {
-                maxEdgePx = 480
-                jpegQuality = 50
-                minFrameIntervalMs = 85L
+                maxEdgePx = 720
+                jpegQuality = 62
+                minFrameIntervalMs = 40L
             }
             else -> {
-                maxEdgePx = 720
-                jpegQuality = 60
-                minFrameIntervalMs = 55L
+                // Default "hd": sharp 1280px edge, high quality JPEG, smooth ~35-40fps
+                maxEdgePx = 1280
+                jpegQuality = 82
+                minFrameIntervalMs = 25L
             }
         }
     }
@@ -1885,7 +2264,7 @@ class ScreenCaptureService : Service() {
             val capH = if (scale < 1f) ((srcH * scale).roundToInt() and 1.inv()).coerceAtLeast(160) else (srcH and 1.inv())
             val dpi = metrics.densityDpi.coerceAtLeast(160)
 
-            val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+            val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 3)
             imageReader = reader
             reader.setOnImageAvailableListener({ r ->
                 val image = try {
@@ -1908,21 +2287,30 @@ class ScreenCaptureService : Service() {
                     val rowPadding = rowStride - pixelStride * image.width
                     val paddedWidth = image.width + (rowPadding / pixelStride)
 
-                    val rawBitmap = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+                    var rawBitmap = reusableRawBitmap
+                    if (rawBitmap == null || rawBitmap.isRecycled ||
+                        rawBitmap.width != paddedWidth || rawBitmap.height != image.height
+                    ) {
+                        rawBitmap?.recycle()
+                        rawBitmap = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+                        reusableRawBitmap = rawBitmap
+                    }
+                    buffer.rewind()
                     rawBitmap.copyPixelsFromBuffer(buffer)
-                    val cropped = if (rowPadding > 0) {
-                        val b = Bitmap.createBitmap(rawBitmap, 0, 0, image.width, image.height)
-                        rawBitmap.recycle()
-                        b
+
+                    val frameBitmap = if (rowPadding > 0) {
+                        Bitmap.createBitmap(rawBitmap, 0, 0, image.width, image.height)
                     } else {
                         rawBitmap
                     }
 
-                    val out = ByteArrayOutputStream(32 * 1024)
-                    cropped.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
-                    cropped.recycle()
+                    reusableJpegOut.reset()
+                    frameBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, reusableJpegOut)
+                    if (frameBitmap !== rawBitmap) {
+                        frameBitmap.recycle()
+                    }
 
-                    latestFrame.set(out.toByteArray())
+                    latestFrame.set(reusableJpegOut.toByteArray())
                     synchronized(frameLock) {
                         frameLock.notifyAll()
                     }
@@ -1954,7 +2342,12 @@ class ScreenCaptureService : Service() {
 
             senderThread = Thread({ uploadLoop() }, "AirCast-FrameSender").apply {
                 isDaemon = true
+                priority = Thread.MAX_PRIORITY
                 start()
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startAudioCaptureLoop(projection)
             }
         } catch (e: Throwable) {
             stateListener?.invoke("error", e.localizedMessage ?: "Screen capture failed to start")
@@ -1963,63 +2356,139 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun startAudioCaptureLoop(projection: MediaProjection) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+
+        audioThread = Thread({
+            var recorder: AudioRecord? = null
+            var poster: FastHttpPoster? = null
+            try {
+                val captureConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .build()
+
+                var channels = 2
+                var channelMask = AudioFormat.CHANNEL_IN_STEREO
+                var minBuf = AudioRecord.getMinBufferSize(
+                    AUDIO_SAMPLE_RATE,
+                    channelMask,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0) {
+                    channels = 1
+                    channelMask = AudioFormat.CHANNEL_IN_MONO
+                    minBuf = AudioRecord.getMinBufferSize(
+                        AUDIO_SAMPLE_RATE,
+                        channelMask,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    )
+                }
+                if (minBuf <= 0) return@Thread
+
+                val audioFormat = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(AUDIO_SAMPLE_RATE)
+                    .setChannelMask(channelMask)
+                    .build()
+
+                val bufSize = max(minBuf * 2, AUDIO_SAMPLE_RATE * channels * 2 / 10)
+                recorder = AudioRecord.Builder()
+                    .setAudioPlaybackCaptureConfig(captureConfig)
+                    .setAudioFormat(audioFormat)
+                    .setBufferSizeInBytes(bufSize)
+                    .build()
+
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    recorder.release()
+                    return@Thread
+                }
+
+                audioRecord = recorder
+                recorder.startRecording()
+
+                val encPin = URLEncoder.encode(targetPin, "UTF-8")
+                val audioEndpoint = "\$targetServerUrl/api/mirror/audio?pin=\$encPin&sr=\$AUDIO_SAMPLE_RATE&ch=\$channels"
+                poster = FastHttpPoster(audioEndpoint, "application/octet-stream")
+
+                // ~35-45ms chunk size for smooth, low-latency synchronized audio
+                val chunkBytes = if (channels == 2) 6144 else 3072
+                val pcmBuf = ByteArray(chunkBytes)
+
+                while (running.get()) {
+                    val read = recorder.read(pcmBuf, 0, pcmBuf.size)
+                    if (read > 0) {
+                        val payload = if (read == pcmBuf.size) pcmBuf.copyOf() else pcmBuf.copyOfRange(0, read)
+                        poster.post(payload)
+                    } else if (read < 0) {
+                        break
+                    }
+                }
+            } catch (_: Throwable) {
+                // Gracefully keep video casting even if OEM blocks internal audio capture
+            } finally {
+                poster?.close()
+                try {
+                    recorder?.stop()
+                } catch (_: Throwable) {
+                }
+                try {
+                    recorder?.release()
+                } catch (_: Throwable) {
+                }
+                if (audioRecord === recorder) audioRecord = null
+            }
+        }, "AirCast-AudioSender").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
     private fun uploadLoop() {
         val encodedPin = URLEncoder.encode(targetPin, "UTF-8")
         val encodedName = URLEncoder.encode(senderName, "UTF-8")
         val endpoint = "\$targetServerUrl/api/mirror/frame?pin=\$encodedPin&name=\$encodedName"
+        val poster = FastHttpPoster(endpoint, "image/jpeg")
         var consecutiveFailures = 0
 
-        while (running.get()) {
-            var frame = latestFrame.getAndSet(null)
-            if (frame == null) {
-                synchronized(frameLock) {
-                    if (running.get() && latestFrame.get() == null) {
-                        try {
-                            frameLock.wait(500L)
-                        } catch (_: InterruptedException) {
-                            return
+        try {
+            while (running.get()) {
+                var frame = latestFrame.getAndSet(null)
+                if (frame == null) {
+                    synchronized(frameLock) {
+                        if (running.get() && latestFrame.get() == null) {
+                            try {
+                                frameLock.wait(500L)
+                            } catch (_: InterruptedException) {
+                                return
+                            }
                         }
                     }
+                    frame = latestFrame.getAndSet(null)
+                    if (frame == null) continue
                 }
-                frame = latestFrame.getAndSet(null)
-                if (frame == null) continue
-            }
 
-            var conn: HttpURLConnection? = null
-            try {
-                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 2500
-                    readTimeout = 2500
-                    setRequestProperty("Content-Type", "image/jpeg")
-                    setFixedLengthStreamingMode(frame.size)
-                }
-                conn.outputStream.use { os ->
-                    os.write(frame)
-                    os.flush()
-                }
-                val code = conn.responseCode
-                if (code in 200..299) {
+                if (poster.post(frame)) {
                     consecutiveFailures = 0
                 } else {
                     consecutiveFailures++
                 }
-            } catch (_: Throwable) {
-                consecutiveFailures++
-            } finally {
-                try {
-                    conn?.disconnect()
-                } catch (_: Throwable) {
+
+                if (consecutiveFailures >= 15) {
+                    stateListener?.invoke("error", "Lost connection to receiver \$targetServerUrl")
+                    stopCaptureInternal(notifyServer = false, message = "")
+                    stopSelf()
+                    return
                 }
             }
-
-            if (consecutiveFailures >= 12) {
-                stateListener?.invoke("error", "Lost connection to receiver \$targetServerUrl")
-                stopCaptureInternal(notifyServer = false, message = "")
-                stopSelf()
-                return
-            }
+        } finally {
+            poster.close()
         }
     }
 
@@ -2029,6 +2498,18 @@ class ScreenCaptureService : Service() {
             latestFrame.set(null)
             frameLock.notifyAll()
         }
+        try {
+            audioRecord?.stop()
+        } catch (_: Throwable) {
+        }
+        try {
+            audioRecord?.release()
+        } catch (_: Throwable) {
+        }
+        audioRecord = null
+        audioThread?.interrupt()
+        audioThread = null
+
         try {
             virtualDisplay?.release()
         } catch (_: Throwable) {
@@ -2040,6 +2521,12 @@ class ScreenCaptureService : Service() {
         } catch (_: Throwable) {
         }
         imageReader = null
+
+        try {
+            reusableRawBitmap?.recycle()
+        } catch (_: Throwable) {
+        }
+        reusableRawBitmap = null
 
         val proj = mediaProjection
         mediaProjection = null
@@ -2060,6 +2547,7 @@ class ScreenCaptureService : Service() {
         }
         captureThread = null
         captureHandler = null
+        senderThread?.interrupt()
         senderThread = null
 
         val stopUrl = targetServerUrl
