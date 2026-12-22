@@ -1,4 +1,4 @@
-name: Build & Release Android TV APK
+name: Build & Release Android TV APK + Windows EXE
 
 on:
   push:
@@ -81,11 +81,67 @@ jobs:
           name: AirCast-TV-Offline-APK
           path: AirCast-TV-Offline.apk
 
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Build production web app
+        run: npm run build
+
+      - name: Prepare desktop assets
+        run: node scripts/prepare-desktop.mjs
+
+      - name: Install Electron desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build portable Windows AirCast-PC.exe
+        working-directory: desktop
+        run: npm run build:win
+
+      - name: Upload Windows EXE Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirCast-PC-EXE
+          path: desktop/release/AirCast-PC.exe
+
+  publish-release:
+    needs: [ build-and-release-apk, build-windows-exe ]
+    if: ${{ !cancelled() && (needs.build-and-release-apk.result == 'success' || needs.build-windows-exe.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK Artifact
+        if: needs.build-and-release-apk.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: AirCast-TV-Offline-APK
+          path: release-assets
+
+      - name: Download Windows EXE Artifact
+        if: needs.build-windows-exe.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: AirCast-PC-EXE
+          path: release-assets
+
+      - name: List Release Assets
+        run: ls -lh release-assets
+
       - name: Publish GitHub Release (Tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: AirCast-TV-Offline.apk
+          files: release-assets/*
           generate_release_notes: true
 
       - name: Publish Latest GitHub Release
@@ -93,10 +149,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: AirCast TV Offline (Latest APK)
+          name: AirCast TV Offline (Latest APK & Windows EXE)
           body: |
-            Download `AirCast-TV-Offline.apk` below to install on your Android TV, Google TV, or Android TV Box.
+            Download the installer for your device below:
+            - **`AirCast-TV-Offline.apk`** — Android TV, Google TV, Phone, Tablet (Wi-Fi / Hotspot / USB)
+            - **`AirCast-PC.exe`** — Windows 10/11 portable PC app (1-click PC ↔ Phone/Tablet/TV screen & audio mirroring, zero Node.js or browser setup required)
             - Built automatically from `${{ github.sha }}`
-            - Supports Android TV Leanback Launcher, D-pad navigation, Keep Screen Awake, and offline local Wi-Fi P2P WebRTC screen casting.
-          files: AirCast-TV-Offline.apk
+          files: release-assets/*
           make_latest: 'true'

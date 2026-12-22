@@ -285,6 +285,8 @@ body,
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  text-decoration: none;
+  box-sizing: border-box;
 }
 
 .ac-quick-btn:first-child {
@@ -716,6 +718,12 @@ body,
   align-items: center;
   justify-content: center;
   padding: 11px 16px;
+  box-sizing: border-box;
+}
+
+.ac-link-btn {
+  margin-top: 8px;
+  text-decoration: none;
 }
 
 /* Android TV D-Pad & Keyboard Focus Ring (works in all WebViews) */

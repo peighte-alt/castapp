@@ -99,6 +99,10 @@ const COPY = {
     targetPhoneIp: 'IP ទូរសព្ទ / Tablet (USB ឬ Wi-Fi)',
     targetPhoneMissing: 'សូមវាយ IP ទូរសព្ទ (ឧ. 192.168.42.129:3000) ហើយបើក AirCast លើទូរសព្ទ',
     castPcStarted: (name: string) => `កំពុងបញ្ចាំងអេក្រង់ PC ទៅ ${name}`,
+    downloadExe: 'ទាញយក AirCast-PC.exe (Windows)',
+    exeShort: 'ទាញយក .EXE',
+    httpBlockedCast:
+      'Browser លើ HTTP ធម្មតាមិនអនុញ្ញាតចាប់អេក្រង់ទេ — សូមទាញយក AirCast-PC.exe ឬបើកតាម 127.0.0.1:3000',
   },
   en: {
     title: 'Wireless Projection',
@@ -162,6 +166,10 @@ const COPY = {
     targetPhoneIp: 'Phone / Tablet IP (USB or Wi-Fi)',
     targetPhoneMissing: 'Enter phone IP (e.g. 192.168.42.129:3000) and keep AirCast open on phone',
     castPcStarted: (name: string) => `Casting PC screen to ${name}`,
+    downloadExe: 'Download AirCast-PC.exe (Windows)',
+    exeShort: 'Get .EXE',
+    httpBlockedCast:
+      'Browsers block screen capture over plain LAN HTTP — download AirCast-PC.exe or open via 127.0.0.1:3000',
   },
 };
 
@@ -182,9 +190,17 @@ export default function App() {
   const [lang, setLang] = useState<Lang>('km');
   const [selfPin] = useState<string>(() => generatePin());
   const [deviceKind] = useState(() => detectDeviceKind());
-  const [deviceName, setDeviceName] = useState<string>(() =>
-    loadSavedReceiverName(detectDeviceKind())
-  );
+  const [deviceName, setDeviceName] = useState<string>(() => {
+    const saved = loadSavedReceiverName(detectDeviceKind());
+    if (
+      typeof window !== 'undefined' &&
+      window.AirCastDesktop?.getDeviceName &&
+      !localStorage.getItem('aircast_receiver_name')
+    ) {
+      return window.AirCastDesktop.getDeviceName() || saved;
+    }
+    return saved;
+  });
   const [draftName, setDraftName] = useState(deviceName);
   const [showHelp, setShowHelp] = useState(false);
   const [showUsbPanel, setShowUsbPanel] = useState(false);
@@ -284,12 +300,16 @@ export default function App() {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isAndroidApp =
     typeof window !== 'undefined' && Boolean(window.AndroidTVBridge);
+  const isDesktopApp =
+    typeof window !== 'undefined' && Boolean(window.AirCastDesktop?.isDesktopApp);
   const canNativeCast =
     typeof window !== 'undefined' &&
     typeof window.AndroidTVBridge?.startNativeScreenCast === 'function';
   const supportsDisplayMedia =
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+  const pcExeDownloadUrl =
+    'https://github.com/peighte-alt/castapp/releases/latest/download/AirCast-PC.exe';
 
   const t = COPY[lang];
 
@@ -406,45 +426,65 @@ export default function App() {
     });
   }, [wsConnected, selfPin, deviceName, deviceKind, sendSignal]);
 
-  // Announce this device via UDP broadcast inside Android APK
+  // Announce this device via UDP broadcast (Android APK & Windows .exe)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     window.AndroidTVBridge?.updateDiscoveryInfo?.(deviceName, deviceKind, selfPin);
+    window.AirCastDesktop?.updateDiscoveryInfo?.(deviceName, deviceKind, selfPin);
   }, [deviceName, deviceKind, selfPin]);
 
-  // Poll UDP-discovered peers every 1 second inside Android APK
+  // Poll UDP-discovered peers every 1s (Android APK, Windows .exe, or local PC server)
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.AndroidTVBridge?.getDiscoveredPeersJson) {
-      return;
-    }
-    const poll = () => {
+    if (typeof window === 'undefined') return;
+    const poll = async () => {
       try {
-        const raw = window.AndroidTVBridge?.getDiscoveredPeersJson?.() || '[]';
-        const parsed = JSON.parse(raw) as Array<{
-          id: string;
-          name: string;
-          deviceType: string;
-          ip: string;
-          port: number;
-          pin: string;
-          serverUrl: string;
-        }>;
-        if (Array.isArray(parsed)) {
-          setUdpPeers(
-            parsed.map((p) => ({
-              id: p.id,
-              name: p.name,
-              deviceType: p.deviceType || 'tv',
-              ip: p.ip,
-              port: p.port,
-              pin: p.pin,
-              serverUrl: p.serverUrl,
-              source: 'udp' as const,
-            }))
-          );
+        if (window.AndroidTVBridge?.getDiscoveredPeersJson) {
+          const raw = window.AndroidTVBridge.getDiscoveredPeersJson() || '[]';
+          const parsed = JSON.parse(raw) as Array<{
+            id: string;
+            name: string;
+            deviceType: string;
+            ip: string;
+            port: number;
+            pin: string;
+            serverUrl: string;
+          }>;
+          if (Array.isArray(parsed)) {
+            setUdpPeers(
+              parsed.map((p) => ({
+                id: p.id,
+                name: p.name,
+                deviceType: p.deviceType || 'tv',
+                ip: p.ip,
+                port: p.port,
+                pin: p.pin,
+                serverUrl: p.serverUrl,
+                source: 'udp' as const,
+              }))
+            );
+          }
+          return;
+        }
+        if (window.AirCastDesktop?.getPeers) {
+          const list = await window.AirCastDesktop.getPeers();
+          if (Array.isArray(list)) {
+            setUdpPeers(
+              list.map((p) => ({
+                id: p.id,
+                name: p.name,
+                deviceType: p.deviceType || 'tv',
+                ip: p.ip,
+                port: p.port,
+                pin: p.pin,
+                serverUrl: p.serverUrl,
+                source: 'udp' as const,
+              }))
+            );
+          }
+          return;
         }
       } catch {
-        // ignore parse error
+        // ignore poll error
       }
     };
     poll();
@@ -913,17 +953,200 @@ export default function App() {
     };
   }, [receiveMode, audioStreamUrl, audioMeta.sampleRate, audioMeta.channels, stopPcmAudio]);
 
+  const startDirectPcCast = async (baseUrl: string, rawPin: string, label: string) => {
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    let pin = rawPin.trim();
+    if (!pin) {
+      try {
+        const res = await fetch(`${cleanBase}/api/rooms`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            rooms?: Array<{ pin?: string; name?: string }>;
+          };
+          const room = data.rooms?.find((r) => r.pin && r.pin !== selfPin) || data.rooms?.[0];
+          if (room?.pin) pin = room.pin;
+        }
+      } catch {
+        // ignore room lookup failure
+      }
+    }
+    if (!pin) {
+      setCastState('idle');
+      setTargetName('');
+      setTargetPhoneIp(cleanBase);
+      setShowUsbPanel(true);
+      showToast(t.targetPhoneMissing, 'warning');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30, max: 30 },
+        },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+
+      stopDirectPcCast(false);
+      sendStreamRef.current = stream;
+      directCastTargetRef.current = { base: cleanBase, pin };
+      directCastActiveRef.current = true;
+      setTargetPhoneIp(cleanBase);
+      try {
+        localStorage.setItem('aircast_last_addr', cleanBase);
+      } catch {
+        // ignore storage error
+      }
+      setTargetName(label);
+      setCastState('casting');
+      setShowUsbPanel(false);
+      showToast(t.castPcStarted(label), 'success');
+
+      const vTrack = stream.getVideoTracks()[0];
+      if (vTrack) vTrack.onended = () => stopCasting();
+
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      video.playsInline = true;
+      directCastVideoRef.current = video;
+      await video.play();
+
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length > 0) {
+        try {
+          const AudioContextCtor =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext })
+              .webkitAudioContext;
+          if (AudioContextCtor) {
+            const ctx = new AudioContextCtor();
+            directCastAudioCtxRef.current = ctx;
+            const src = ctx.createMediaStreamSource(new MediaStream(audioTracks));
+            const proc = ctx.createScriptProcessor(4096, 1, 1);
+            directCastProcessorRef.current = proc;
+            const sr = ctx.sampleRate || 44100;
+            const audioUrl = `${cleanBase}/api/mirror/audio?pin=${encodeURIComponent(
+              pin
+            )}&sr=${sr}&ch=1`;
+            let audioBusy = false;
+            proc.onaudioprocess = (ev) => {
+              if (!directCastActiveRef.current || audioBusy) return;
+              const f32 = ev.inputBuffer.getChannelData(0);
+              const pcm = new Int16Array(f32.length);
+              for (let i = 0; i < f32.length; i++) {
+                const s = Math.max(-1, Math.min(1, f32[i]));
+                pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+              }
+              audioBusy = true;
+              fetch(audioUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: pcm.buffer,
+              })
+                .then((r) => {
+                  if (r.status === 410) {
+                    stopDirectPcCast(false);
+                    setCastState('idle');
+                    setTargetName('');
+                    sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+                    sendStreamRef.current = null;
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  audioBusy = false;
+                });
+            };
+            src.connect(proc);
+            proc.connect(ctx.destination);
+          }
+        } catch {
+          // keep video streaming if audio capture fails
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      const ctx2d = canvas.getContext('2d');
+      const frameUrl = `${cleanBase}/api/mirror/frame?pin=${encodeURIComponent(
+        pin
+      )}&name=${encodeURIComponent(deviceName)}`;
+      let failures = 0;
+
+      const sendNextFrame = () => {
+        if (!directCastActiveRef.current) return;
+        if (!video.videoWidth || !video.videoHeight || !ctx2d) {
+          directCastTimerRef.current = window.setTimeout(sendNextFrame, 60);
+          return;
+        }
+        const maxEdge = 1280;
+        const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
+        const w = Math.max(2, Math.round(video.videoWidth * scale));
+        const h = Math.max(2, Math.round(video.videoHeight * scale));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        ctx2d.drawImage(video, 0, 0, w, h);
+        canvas.toBlob(
+          async (blob) => {
+            if (!directCastActiveRef.current) return;
+            if (!blob) {
+              directCastTimerRef.current = window.setTimeout(sendNextFrame, 40);
+              return;
+            }
+            try {
+              const res = await fetch(frameUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'image/jpeg' },
+                body: blob,
+              });
+              if (res.status === 410) {
+                stopCasting();
+                return;
+              }
+              failures = res.ok ? 0 : failures + 1;
+            } catch {
+              failures++;
+            }
+            if (failures >= 15) {
+              stopCasting();
+              return;
+            }
+            directCastTimerRef.current = window.setTimeout(sendNextFrame, 30);
+          },
+          'image/jpeg',
+          0.8
+        );
+      };
+      sendNextFrame();
+    } catch {
+      stopCasting();
+    }
+  };
+
   // One-tap project to any discovered device
   const handleSelectDevice = async (peer: DiscoveredPeer) => {
     setTargetName(peer.name);
     setCastState('connecting');
 
+    const peerBase =
+      peer.source === 'udp'
+        ? peer.serverUrl || (peer.ip ? `http://${peer.ip}:${peer.port || 3000}` : window.location.origin)
+        : window.location.origin.startsWith('https://')
+        ? window.location.origin
+        : peer.serverUrl || (peer.ip ? `http://${peer.ip}:${peer.port || 3000}` : window.location.origin);
+
     // Inside Android APK -> real native MediaProjection HD video + internal audio directly to peer's LAN server!
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
-      const serverUrl =
-        peer.serverUrl || (peer.ip ? `http://${peer.ip}:${peer.port || 3000}` : window.location.origin);
       const started = window.AndroidTVBridge.startNativeScreenCast(
-        serverUrl,
+        peerBase,
         peer.pin,
         deviceName,
         'hd'
@@ -936,41 +1159,22 @@ export default function App() {
       return;
     }
 
-    // Browser / Computer -> crisp 1080p60 getDisplayMedia + stereo audio over WebRTC!
+    // Plain LAN HTTP in Chrome/Edge blocks getDisplayMedia -> guide PC user straight to AirCast-PC.exe / 127.0.0.1!
     if (!supportsDisplayMedia) {
       setCastState('idle');
       setTargetName('');
-      showToast(t.unsupportedCast, 'warning');
+      if (!isAndroidApp) {
+        if (peerBase) setTargetPhoneIp(peerBase);
+        setShowUsbPanel(true);
+        showToast(t.httpBlockedCast, 'warning');
+      } else {
+        showToast(t.unsupportedCast, 'warning');
+      }
       return;
     }
 
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-          frameRate: { ideal: 60, max: 60 },
-        },
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
-      sendStreamRef.current = stream;
-      const track = stream.getVideoTracks()[0];
-      if (track) track.onended = () => stopCasting();
-
-      if (!wsConnected) {
-        stopCasting();
-        showToast(t.unsupportedCast, 'warning');
-        return;
-      }
-
-      sendSignal({ type: 'room:join', pin: peer.pin, name: deviceName });
-    } catch {
-      stopCasting();
-    }
+    // Inside Windows AirCast-PC.exe, 127.0.0.1:3000, or HTTPS -> 1-click direct HD video + audio cast!
+    await startDirectPcCast(peerBase, peer.pin, peer.name);
   };
 
   const handleCancelOrStop = () => {
@@ -1126,157 +1330,7 @@ export default function App() {
       return;
     }
 
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          frameRate: { ideal: 30, max: 30 },
-        },
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
-
-      stopDirectPcCast(false);
-      sendStreamRef.current = stream;
-      directCastTargetRef.current = { base: target.base, pin: target.pin };
-      directCastActiveRef.current = true;
-      setTargetPhoneIp(target.base);
-      try {
-        localStorage.setItem('aircast_last_addr', target.base);
-      } catch {
-        // ignore storage error
-      }
-      setTargetName(target.name);
-      setCastState('casting');
-      setShowUsbPanel(false);
-      showToast(t.castPcStarted(target.name), 'success');
-
-      const vTrack = stream.getVideoTracks()[0];
-      if (vTrack) vTrack.onended = () => stopCasting();
-
-      const video = document.createElement('video');
-      video.srcObject = stream;
-      video.muted = true;
-      video.playsInline = true;
-      directCastVideoRef.current = video;
-      await video.play();
-
-      // Optional PC system/tab audio -> live PCM16 stream
-      const audioTracks = stream.getAudioTracks();
-      if (audioTracks.length > 0) {
-        try {
-          const AudioContextCtor =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext?: typeof AudioContext })
-              .webkitAudioContext;
-          if (AudioContextCtor) {
-            const ctx = new AudioContextCtor();
-            directCastAudioCtxRef.current = ctx;
-            const src = ctx.createMediaStreamSource(new MediaStream(audioTracks));
-            const proc = ctx.createScriptProcessor(4096, 1, 1);
-            directCastProcessorRef.current = proc;
-            const sr = ctx.sampleRate || 44100;
-            const audioUrl = `${target.base}/api/mirror/audio?pin=${encodeURIComponent(
-              target.pin
-            )}&sr=${sr}&ch=1`;
-            let audioBusy = false;
-            proc.onaudioprocess = (ev) => {
-              if (!directCastActiveRef.current || audioBusy) return;
-              const f32 = ev.inputBuffer.getChannelData(0);
-              const pcm = new Int16Array(f32.length);
-              for (let i = 0; i < f32.length; i++) {
-                const s = Math.max(-1, Math.min(1, f32[i]));
-                pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-              }
-              audioBusy = true;
-              fetch(audioUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/octet-stream' },
-                body: pcm.buffer,
-              })
-                .then((r) => {
-                  if (r.status === 410) {
-                    stopDirectPcCast(false);
-                    setCastState('idle');
-                    setTargetName('');
-                    sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
-                    sendStreamRef.current = null;
-                  }
-                })
-                .catch(() => {})
-                .finally(() => {
-                  audioBusy = false;
-                });
-            };
-            src.connect(proc);
-            proc.connect(ctx.destination);
-          }
-        } catch {
-          // keep video casting even if audio capture unavailable
-        }
-      }
-
-      const canvas = document.createElement('canvas');
-      const ctx2d = canvas.getContext('2d');
-      const frameUrl = `${target.base}/api/mirror/frame?pin=${encodeURIComponent(
-        target.pin
-      )}&name=${encodeURIComponent(deviceName)}`;
-      let failures = 0;
-
-      const sendNextFrame = () => {
-        if (!directCastActiveRef.current) return;
-        if (!video.videoWidth || !video.videoHeight || !ctx2d) {
-          directCastTimerRef.current = window.setTimeout(sendNextFrame, 60);
-          return;
-        }
-        const maxEdge = 1280;
-        const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
-        const w = Math.max(2, Math.round(video.videoWidth * scale));
-        const h = Math.max(2, Math.round(video.videoHeight * scale));
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-        ctx2d.drawImage(video, 0, 0, w, h);
-        canvas.toBlob(
-          async (blob) => {
-            if (!directCastActiveRef.current) return;
-            if (!blob) {
-              directCastTimerRef.current = window.setTimeout(sendNextFrame, 40);
-              return;
-            }
-            try {
-              const res = await fetch(frameUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'image/jpeg' },
-                body: blob,
-              });
-              if (res.status === 410) {
-                stopCasting();
-                return;
-              }
-              failures = res.ok ? 0 : failures + 1;
-            } catch {
-              failures++;
-            }
-            if (failures >= 15) {
-              stopCasting();
-              return;
-            }
-            directCastTimerRef.current = window.setTimeout(sendNextFrame, 30);
-          },
-          'image/jpeg',
-          0.78
-        );
-      };
-      sendNextFrame();
-    } catch {
-      stopCasting();
-    }
+    await startDirectPcCast(target.base, target.pin, target.name);
   };
 
   const handleDetectOrConnectUsb = async () => {
@@ -1802,15 +1856,28 @@ export default function App() {
                   {downloadingUsbZip ? '...' : t.pcZipShort}
                 </span>
               </button>
-            ) : (
+            ) : isDesktopApp ? (
               <button
                 type="button"
-                onClick={handleInstallDesktopOrBrowser}
+                onClick={() => {
+                  setDraftName(deviceName);
+                  setShowHelp(true);
+                }}
                 className="ac-quick-btn"
               >
-                <MonitorDown className="ac-icon-sm ac-icon-sky" />
-                <span className="ac-tool-mode-text">{t.pcInstallBtn}</span>
+                <Laptop className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-tool-mode-text">Windows EXE</span>
               </button>
+            ) : (
+              <a
+                href={pcExeDownloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ac-quick-btn"
+              >
+                <Download className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-tool-mode-text">{t.exeShort}</span>
+              </a>
             )}
           </div>
         </main>
@@ -1910,7 +1977,19 @@ export default function App() {
                 </span>
               </button>
 
-              {!isAndroidApp && !isInstalled && (
+              {!isAndroidApp && !isDesktopApp && (
+                <a
+                  href={pcExeDownloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="ac-save-btn ac-primary-btn-full ac-link-btn"
+                >
+                  <Download className="ac-icon-sm" />
+                  <span className="ac-btn-text-gap">{t.downloadExe}</span>
+                </a>
+              )}
+
+              {!isAndroidApp && !isDesktopApp && !isInstalled && (
                 <button
                   type="button"
                   onClick={handleInstallDesktopOrBrowser}

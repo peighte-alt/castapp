@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+android-tv/
+desktop/node_modules/
+desktop/release/
+desktop/www/
+desktop/icon.png
+

@@ -1,0 +1,46 @@
+{
+  "name": "aircast-pc",
+  "productName": "AirCast PC",
+  "version": "1.0.0",
+  "description": "AirCast TV Offline - Windows PC & USB Screen Mirroring",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win portable --x64 --publish never"
+  },
+  "build": {
+    "appId": "com.aircast.pc.offline",
+    "productName": "AirCast PC",
+    "asar": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "server.js",
+      "www/**/*",
+      "icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.png",
+      "artifactName": "AirCast-PC.exe",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "AirCast-PC.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.4.0",
+    "electron-builder": "^25.1.8"
+  }
+}

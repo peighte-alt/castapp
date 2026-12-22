@@ -90,5 +90,23 @@ declare global {
       savePcUsbLauncherToDownloads?: () => boolean;
       openSystemCastSettings?: () => boolean;
     };
+    AirCastDesktop?: {
+      isDesktopApp?: boolean;
+      platform?: string;
+      getDeviceName?: () => string;
+      getPeers?: () => Promise<
+        Array<{
+          id: string;
+          name: string;
+          deviceType: string;
+          ip: string;
+          port: number;
+          pin: string;
+          serverUrl: string;
+        }>
+      >;
+      updateDiscoveryInfo?: (name: string, deviceType: string, pin: string) => void;
+      openExternal?: (url: string) => void;
+    };
   }
 }
