@@ -7,41 +7,601 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-@layer base {
-  html {
-    background-color: #090C12;
-    color: #F1F5F9;
-    font-family: "Kantumruy Pro", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-    color-scheme: dark;
-  }
+/* =========================================================================
+   Unlayered legacy-safe CSS for older Android TV / Projector WebViews
+   (Chrome < 99 ignores Tailwind v4 @layer blocks, oklch(), and color-mix()).
+   These plain hex/rgba rules guarantee crisp dark UI & true 100% fullscreen
+   display on EVERY Android version from Android 6 to Android 15+.
+   ========================================================================= */
 
-  body {
-    overflow-x: hidden;
-    background-color: #090C12;
-    background-image:
-      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(6, 182, 212, 0.10), transparent 65%),
-      radial-gradient(ellipse 60% 45% at 95% 100%, rgba(14, 116, 144, 0.08), transparent 60%);
-    min-height: 100vh;
-  }
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background-color: #0B0D12;
+  color: #F1F5F9;
+  font-family: "Kantumruy Pro", "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  color-scheme: dark;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
 
-  /* Android TV 10-foot D-Pad & Keyboard Focus Ring */
-  button:focus-visible,
-  a:focus-visible,
-  input:focus-visible,
-  select:focus-visible,
-  textarea:focus-visible,
-  [tabindex]:focus-visible {
-    outline: none;
-    box-shadow: 0 0 0 2px #090C12, 0 0 0 4px #22D3EE;
-    transition: box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+@keyframes ac-spin {
+  from {
+    transform: rotate(0deg);
   }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ac-hidden {
+  display: none !important;
+}
+
+.ac-icon-sm {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.ac-icon-md {
+  width: 20px;
+  height: 20px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.ac-icon-sky {
+  color: #38BDF8;
+}
+
+.ac-icon-rose {
+  color: #FB7185;
+}
+
+.ac-spinner {
+  width: 20px;
+  height: 20px;
+  color: #CBD5E1;
+  flex-shrink: 0;
+  animation: ac-spin 0.9s linear infinite;
+}
+
+.ac-dot-live {
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background-color: #34D399;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+/* Main page wrapper */
+.ac-page {
+  min-height: 100vh;
+  width: 100%;
+  background-color: #0B0D12;
+  color: #F1F5F9;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 16px;
+}
+
+@media (min-width: 640px) {
+  .ac-page {
+    justify-content: center;
+    padding: 24px;
+  }
+}
+
+/* Subtle top toast */
+.ac-toast {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  padding: 10px 18px;
+  border-radius: 9999px;
+  background-color: #242833;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 500;
+  max-width: 90vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+/* Wireless Projection main sheet */
+.ac-sheet {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 28px;
+  background-color: #1C1E24;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 24px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+}
+
+.ac-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.ac-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: #FFFFFF;
+  line-height: 1.3;
+}
+
+.ac-status-block {
+  margin-bottom: 18px;
+}
+
+.ac-status {
+  margin: 0 0 6px 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: #F8FAFC;
+  line-height: 1.4;
+}
+
+.ac-hint {
+  margin: 0;
+  font-size: 14px;
+  color: #94A3B8;
+  line-height: 1.5;
+}
+
+/* Discovered devices list */
+.ac-device-list {
+  max-height: 260px;
+  overflow-y: auto;
+  margin-bottom: 16px;
+}
+
+.ac-device-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  margin-bottom: 8px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: #252830;
+  color: #FFFFFF;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 15px;
+}
+
+.ac-device-btn:last-child {
+  margin-bottom: 0;
+}
+
+.ac-device-btn:hover {
+  background-color: #2D313B;
+}
+
+.ac-device-btn-active {
+  background-color: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.ac-device-left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+  margin-right: 12px;
+}
+
+.ac-device-name {
+  margin-left: 12px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #FFFFFF;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-device-kind {
+  font-size: 12px;
+  color: #94A3B8;
+  flex-shrink: 0;
+}
+
+/* Bottom 2-button Cancel / Help row */
+.ac-actions {
+  display: flex;
+  align-items: center;
+  padding-top: 4px;
+}
+
+.ac-pill-btn {
+  flex: 1;
+  padding: 12px 16px;
+  border-radius: 9999px;
+  border: 0;
+  background-color: #2E3138;
+  color: #38BDF8;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.ac-pill-btn:first-child {
+  margin-right: 12px;
+}
+
+.ac-pill-btn:hover {
+  background-color: #3A3E47;
+}
+
+/* =========================================================================
+   TRUE FULL-VIEWPORT RECEIVER STAGE (works on ALL Android TV & Projectors!)
+   ========================================================================= */
+.ac-stage {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 40;
+  background-color: #000000;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+}
+
+.ac-media {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background-color: #000000;
+  transition: transform 150ms ease;
+}
+
+.ac-fit-contain {
+  object-fit: contain;
+}
+
+.ac-fit-cover {
+  object-fit: cover;
+}
+
+.ac-fit-fill {
+  object-fit: fill;
+}
+
+/* Compact Floating TV Control Bar */
+.ac-toolbar {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 50;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  max-width: calc(100vw - 24px);
+  padding: 5px 8px;
+  border-radius: 9999px;
+  background-color: rgba(12, 15, 22, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.ac-toolbar > * {
+  margin-left: 4px;
+}
+
+.ac-toolbar > *:first-child {
+  margin-left: 0;
+}
+
+.ac-tool-label {
+  display: none;
+  align-items: center;
+  padding: 0 6px 0 4px;
+  max-width: 165px;
+}
+
+@media (min-width: 640px) {
+  .ac-tool-label {
+    display: inline-flex;
+  }
+}
+
+.ac-tool-label-text {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #FFFFFF;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background-color: transparent;
+  color: #E2E8F0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ac-tool-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.ac-tool-pct {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: transparent;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ac-tool-pct:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.ac-tool-mode {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ac-tool-mode:hover {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.ac-tool-mode-text {
+  margin-left: 5px;
+}
+
+.ac-tool-danger {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: rgba(244, 63, 94, 0.24);
+  color: #FDA4AF;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ac-tool-danger:hover {
+  background-color: rgba(244, 63, 94, 0.38);
+}
+
+/* Help Modal */
+.ac-help-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 55;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.72);
+  padding: 16px;
+}
+
+@media (min-width: 640px) {
+  .ac-help-backdrop {
+    align-items: center;
+  }
+}
+
+.ac-help-card {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 28px;
+  background-color: #1C1E24;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 24px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+}
+
+.ac-help-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.ac-help-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: #FFFFFF;
+}
+
+.ac-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #CBD5E1;
+  cursor: pointer;
+}
+
+.ac-help-desc {
+  margin: 0 0 18px 0;
+  font-size: 14px;
+  color: #CBD5E1;
+  line-height: 1.55;
+}
+
+.ac-field-label {
+  display: block;
+  font-size: 12px;
+  color: #94A3B8;
+  margin-bottom: 6px;
+}
+
+.ac-name-row {
+  display: flex;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.ac-input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 14px;
+  margin-right: 8px;
+  border-radius: 12px;
+  background-color: #111318;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.ac-save-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background-color: #38BDF8;
+  color: #0B0D12;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ac-sec-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 11px 16px;
+  margin-top: 8px;
+  border: 0;
+  border-radius: 12px;
+  background-color: #2E3138;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ac-sec-btn:hover {
+  background-color: #3A3E47;
+}
+
+.ac-sec-btn-muted {
+  background-color: #252830;
+  color: #CBD5E1;
+}
+
+.ac-btn-text-gap {
+  margin-left: 8px;
+}
+
+/* Android TV D-Pad & Keyboard Focus Ring (works in all WebViews) */
+button:focus,
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #090C12, 0 0 0 4px #38BDF8;
+}
+
+.ac-tool-danger:focus,
+.ac-tool-danger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #090C12, 0 0 0 4px #FB7185;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom sleek dark scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -52,15 +612,4 @@
 ::-webkit-scrollbar-thumb {
   background: #243044;
   border-radius: 9999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #364761;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
 }

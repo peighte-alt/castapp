@@ -154,6 +154,8 @@ export default function App() {
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const receiveVideoRef = useRef<HTMLVideoElement | null>(null);
+  const receiveStreamRef = useRef<MediaStream | null>(null);
+  const [receiveStreamVersion, setReceiveStreamVersion] = useState(0);
   const sendStreamRef = useRef<MediaStream | null>(null);
   const sendPcRef = useRef<RTCPeerConnection | null>(null);
   const receivePcRef = useRef<RTCPeerConnection | null>(null);
@@ -327,6 +329,7 @@ export default function App() {
       receivePcRef.current.close();
       receivePcRef.current = null;
     }
+    receiveStreamRef.current = null;
     if (receiveVideoRef.current) {
       receiveVideoRef.current.srcObject = null;
     }
@@ -415,9 +418,9 @@ export default function App() {
           receivePcRef.current = pc;
 
           pc.ontrack = (event) => {
-            if (receiveVideoRef.current && event.streams[0]) {
-              receiveVideoRef.current.srcObject = event.streams[0];
-              receiveVideoRef.current.play().catch(() => {});
+            if (event.streams[0]) {
+              receiveStreamRef.current = event.streams[0];
+              setReceiveStreamVersion((v) => v + 1);
               setReceiveMode('webrtc');
               setReceiveFrom(senderLabel);
               setShowHelp(false);
@@ -437,6 +440,7 @@ export default function App() {
               pc.connectionState === 'closed'
             ) {
               if (receivePcRef.current === pc) {
+                receiveStreamRef.current = null;
                 setReceiveMode('idle');
                 setReceiveFrom('');
               }
@@ -852,9 +856,27 @@ export default function App() {
     };
   }, [stopPcmAudio]);
 
+  // Attach incoming WebRTC stream once the <video> mounts inside the active receiver stage
+  useEffect(() => {
+    if (receiveMode !== 'webrtc') return;
+    const videoEl = receiveVideoRef.current;
+    const stream = receiveStreamRef.current;
+    if (videoEl && stream) {
+      videoEl.srcObject = stream;
+      videoEl.play().catch(() => {});
+    }
+  }, [receiveMode, receiveStreamVersion]);
+
   const isReceiving = receiveMode !== 'idle';
   const isCasting = castState === 'casting' || nativeCasting;
   const isConnecting = castState === 'connecting';
+
+  const mediaFitClass =
+    displayMode === 'cover'
+      ? 'ac-fit-cover'
+      : displayMode === 'fill'
+      ? 'ac-fit-fill'
+      : 'ac-fit-contain';
 
   const statusText = isCasting
     ? t.projecting(targetName || 'TV')
@@ -865,181 +887,167 @@ export default function App() {
     : t.searching;
 
   return (
-    <div className="min-h-screen bg-[#0B0D12] text-slate-100 flex flex-col justify-end sm:justify-center items-center p-4 sm:p-6">
+    <div className="ac-page">
       {/* Subtle Top Toast */}
       {toast && (
-        <div
-          aria-live="polite"
-          className="fixed top-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-[#242833] border border-white/10 text-xs sm:text-sm text-white shadow-xl max-w-[90vw] truncate"
-        >
+        <div aria-live="polite" className="ac-toast">
           {toast.text}
         </div>
       )}
 
-      {/* Full-Viewport Receiver Screen (activates automatically when another device casts here) */}
-      <div
-        ref={stageRef}
-        onClick={() => {
-          if (audioCtxRef.current?.state === 'suspended') {
-            audioCtxRef.current.resume().catch(() => {});
-          }
-        }}
-        className={`fixed inset-0 z-40 bg-black overflow-hidden items-center justify-center ${
-          isReceiving ? 'flex' : 'hidden'
-        }`}
-      >
-        {receiveMode === 'mjpeg' && mjpegUrl && (
-          <img
-            src={mjpegUrl}
-            alt={receiveFrom}
-            className={`w-full h-full transition-transform duration-150 ${
-              displayMode === 'cover'
-                ? 'object-cover'
-                : displayMode === 'fill'
-                ? 'object-fill'
-                : 'object-contain'
-            }`}
-            style={{ transform: `scale(${displayZoom})` }}
-          />
-        )}
-        <video
-          ref={receiveVideoRef}
-          autoPlay
-          playsInline
-          muted={isMuted}
-          className={`w-full h-full transition-transform duration-150 ${
-            displayMode === 'cover'
-              ? 'object-cover'
-              : displayMode === 'fill'
-              ? 'object-fill'
-              : 'object-contain'
-          } ${receiveMode === 'webrtc' ? 'block' : 'hidden'}`}
-          style={{ transform: `scale(${displayZoom})` }}
-        />
-
-        {/* Minimal Floating Receiver Controls (TV D-Pad friendly) */}
+      {/* True Full-Viewport Receiver Screen (ONLY mounted while receiving) */}
+      {isReceiving && (
         <div
-          onClick={(e) => e.stopPropagation()}
-          className="fixed top-4 right-4 left-4 sm:left-auto z-50 flex flex-wrap items-center justify-end gap-1.5 px-2.5 py-1.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15"
-        >
-          <span className="hidden sm:inline-flex items-center gap-1.5 pl-1 pr-1.5 max-w-[150px]">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-            <span className="text-xs sm:text-sm text-white font-medium truncate">
-              {t.receivingFrom(receiveFrom)}
-            </span>
-          </span>
-
-          {/* Zoom Out / Reset % / Zoom In */}
-          <button
-            type="button"
-            onClick={() => adjustZoom(-0.1)}
-            aria-label={t.zoomOut}
-            title={t.zoomOut}
-            className="p-1.5 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-slate-200 cursor-pointer"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={resetDisplay}
-            aria-label={t.resetZoom}
-            title={t.resetZoom}
-            className="px-1.5 py-1 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-[11px] font-semibold text-white tabular-nums cursor-pointer"
-          >
-            {Math.round(displayZoom * 100)}%
-          </button>
-          <button
-            type="button"
-            onClick={() => adjustZoom(0.1)}
-            aria-label={t.zoomIn}
-            title={t.zoomIn}
-            className="p-1.5 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-slate-200 cursor-pointer"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-
-          {/* Fit / Fill / Stretch Mode Toggle */}
-          <button
-            type="button"
-            onClick={cycleDisplayMode}
-            aria-label={
-              displayMode === 'contain'
-                ? t.fitMode
-                : displayMode === 'cover'
-                ? t.coverMode
-                : t.stretchMode
+          ref={stageRef}
+          onClick={() => {
+            if (audioCtxRef.current?.state === 'suspended') {
+              audioCtxRef.current.resume().catch(() => {});
             }
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-white text-xs font-medium cursor-pointer"
-          >
-            <Scaling className="w-3.5 h-3.5 text-[#38BDF8]" />
-            <span>
-              {displayMode === 'contain'
-                ? t.fitMode
-                : displayMode === 'cover'
-                ? t.coverMode
-                : t.stretchMode}
-            </span>
-          </button>
+          }}
+          className="ac-stage"
+        >
+          {receiveMode === 'mjpeg' && mjpegUrl && (
+            <img
+              src={mjpegUrl}
+              alt={receiveFrom}
+              className={`ac-media ${mediaFitClass}`}
+              style={{ transform: `scale(${displayZoom})` }}
+            />
+          )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setIsMuted((m) => {
-                const next = !m;
-                if (!next && audioCtxRef.current?.state === 'suspended') {
-                  audioCtxRef.current.resume().catch(() => {});
-                }
-                return next;
-              });
-            }}
-            aria-label="Mute"
-            className="p-1.5 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-slate-200 cursor-pointer"
-          >
-            {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            aria-label="Fullscreen"
-            className="p-1.5 rounded-full hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] text-slate-200 cursor-pointer"
-          >
-            {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={stopReceiving}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 text-rose-300 text-xs font-medium cursor-pointer"
-          >
-            <Power className="w-3.5 h-3.5" />
-            <span>{t.disconnect}</span>
-          </button>
+          {receiveMode === 'webrtc' && (
+            <video
+              ref={receiveVideoRef}
+              autoPlay
+              playsInline
+              muted={isMuted}
+              className={`ac-media ${mediaFitClass}`}
+              style={{ transform: `scale(${displayZoom})` }}
+            />
+          )}
+
+          {/* Compact Floating TV Control Bar (D-Pad friendly & legacy WebView safe) */}
+          <div onClick={(e) => e.stopPropagation()} className="ac-toolbar">
+            <span className="ac-tool-label">
+              <span className="ac-dot-live" />
+              <span className="ac-tool-label-text">{t.receivingFrom(receiveFrom)}</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => adjustZoom(-0.1)}
+              aria-label={t.zoomOut}
+              title={t.zoomOut}
+              className="ac-tool-btn"
+            >
+              <ZoomOut className="ac-icon-sm" />
+            </button>
+            <button
+              type="button"
+              onClick={resetDisplay}
+              aria-label={t.resetZoom}
+              title={t.resetZoom}
+              className="ac-tool-pct"
+            >
+              {Math.round(displayZoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustZoom(0.1)}
+              aria-label={t.zoomIn}
+              title={t.zoomIn}
+              className="ac-tool-btn"
+            >
+              <ZoomIn className="ac-icon-sm" />
+            </button>
+
+            <button
+              type="button"
+              onClick={cycleDisplayMode}
+              aria-label={
+                displayMode === 'contain'
+                  ? t.fitMode
+                  : displayMode === 'cover'
+                  ? t.coverMode
+                  : t.stretchMode
+              }
+              className="ac-tool-mode"
+            >
+              <Scaling className="ac-icon-sm ac-icon-sky" />
+              <span className="ac-tool-mode-text">
+                {displayMode === 'contain'
+                  ? t.fitMode
+                  : displayMode === 'cover'
+                  ? t.coverMode
+                  : t.stretchMode}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsMuted((m) => {
+                  const next = !m;
+                  if (!next && audioCtxRef.current?.state === 'suspended') {
+                    audioCtxRef.current.resume().catch(() => {});
+                  }
+                  return next;
+                });
+              }}
+              aria-label="Mute"
+              className="ac-tool-btn"
+            >
+              {isMuted ? (
+                <VolumeX className="ac-icon-sm ac-icon-rose" />
+              ) : (
+                <Volume2 className="ac-icon-sm" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label="Fullscreen"
+              className="ac-tool-btn"
+            >
+              {isFullscreen ? (
+                <Minimize className="ac-icon-sm" />
+              ) : (
+                <Maximize className="ac-icon-sm" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={stopReceiving}
+              className="ac-tool-danger"
+            >
+              <Power className="ac-icon-sm" />
+              <span className="ac-tool-mode-text">{t.disconnect}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Main Wireless Projection Sheet (matches the calm, ultra-simple screenshot) */}
       {!isReceiving && (
-        <main className="w-full max-w-[440px] rounded-[28px] bg-[#1C1E24] border border-white/[0.08] p-6 sm:p-7 shadow-2xl shadow-black/60 space-y-5">
-          {/* Header Row: Title + Spinner */}
-          <div className="flex items-center justify-between gap-4">
-            <h1 className="text-[22px] sm:text-2xl font-semibold text-white tracking-tight">
-              {t.title}
-            </h1>
+        <main className="ac-sheet">
+          <div className="ac-header">
+            <h1 className="ac-title">{t.title}</h1>
             {isCasting ? (
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
+              <span className="ac-dot-live" />
             ) : (
-              <Loader2 className="w-5 h-5 text-slate-300 animate-spin shrink-0" />
+              <Loader2 className="ac-spinner" />
             )}
           </div>
 
-          {/* Status + Helper Copy */}
-          <div className="space-y-1.5">
-            <p className="text-base text-white/95 font-medium">{statusText}</p>
-            <p className="text-sm text-slate-400 leading-relaxed">{t.hint}</p>
+          <div className="ac-status-block">
+            <p className="ac-status">{statusText}</p>
+            <p className="ac-hint">{t.hint}</p>
           </div>
 
-          {/* Discovered Devices List (shows automatically as phones/TVs/tablets/PCs appear on Wi-Fi) */}
           {devices.length > 0 && (
-            <div className="space-y-2 max-h-[260px] overflow-y-auto pt-1">
+            <div className="ac-device-list">
               {devices.map((peer) => {
                 const Icon = getDeviceIcon(peer.deviceType);
                 const selected = targetName === peer.name && castState !== 'idle';
@@ -1048,17 +1056,13 @@ export default function App() {
                     key={peer.id}
                     type="button"
                     onClick={() => handleSelectDevice(peer)}
-                    className={`w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border text-left transition-colors cursor-pointer ${
-                      selected
-                        ? 'bg-[#38BDF8]/15 border-[#38BDF8]/50 text-white'
-                        : 'bg-[#252830] hover:bg-[#2D313B] border-white/[0.05] text-white'
-                    }`}
+                    className={`ac-device-btn ${selected ? 'ac-device-btn-active' : ''}`}
                   >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Icon className="w-5 h-5 text-[#38BDF8] shrink-0" />
-                      <span className="truncate text-[15px] font-medium">{peer.name}</span>
+                    <span className="ac-device-left">
+                      <Icon className="ac-icon-md ac-icon-sky" />
+                      <span className="ac-device-name">{peer.name}</span>
                     </span>
-                    <span className="text-xs text-slate-400 shrink-0">
+                    <span className="ac-device-kind">
                       {getDeviceKindLabel(
                         peer.deviceType === 'tv' ||
                           peer.deviceType === 'tablet' ||
@@ -1074,12 +1078,11 @@ export default function App() {
             </div>
           )}
 
-          {/* Bottom 2-Button Action Row (matches Cancel / Help layout) */}
-          <div className="grid grid-cols-2 gap-3 pt-2">
+          <div className="ac-actions">
             <button
               type="button"
               onClick={handleCancelOrStop}
-              className="py-3 px-4 rounded-full bg-[#2E3138] hover:bg-[#3A3E47] text-[#38BDF8] text-[15px] font-medium transition-colors cursor-pointer"
+              className="ac-pill-btn"
             >
               {isCasting || isConnecting ? t.stop : t.cancel}
             </button>
@@ -1089,7 +1092,7 @@ export default function App() {
                 setDraftName(deviceName);
                 setShowHelp(true);
               }}
-              className="py-3 px-4 rounded-full bg-[#2E3138] hover:bg-[#3A3E47] text-[#38BDF8] text-[15px] font-medium transition-colors cursor-pointer"
+              className="ac-pill-btn"
             >
               {t.help}
             </button>
@@ -1100,33 +1103,32 @@ export default function App() {
       {/* Minimal Help Modal */}
       {showHelp && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          className="ac-help-backdrop"
           onClick={() => setShowHelp(false)}
         >
           <div
-            className="w-full max-w-[440px] rounded-[28px] bg-[#1C1E24] border border-white/10 p-6 space-y-5 shadow-2xl"
+            className="ac-help-card"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <h2 className="text-xl font-semibold text-white">{t.helpTitle}</h2>
+            <div className="ac-help-header">
+              <h2 className="ac-help-title">{t.helpTitle}</h2>
               <button
                 type="button"
                 onClick={() => setShowHelp(false)}
                 aria-label={t.close}
-                className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-slate-300 cursor-pointer"
+                className="ac-close-btn"
               >
-                <X className="w-4 h-4" />
+                <X className="ac-icon-sm" />
               </button>
             </div>
 
-            <p className="text-sm text-slate-300 leading-relaxed">{t.helpDesc}</p>
+            <p className="ac-help-desc">{t.helpDesc}</p>
 
-            {/* Rename this device */}
-            <div className="space-y-2">
-              <label htmlFor="device-name-input" className="text-xs text-slate-400 block">
+            <div>
+              <label htmlFor="device-name-input" className="ac-field-label">
                 {t.thisDevice}
               </label>
-              <div className="flex items-center gap-2">
+              <div className="ac-name-row">
                 <input
                   id="device-name-input"
                   type="text"
@@ -1136,29 +1138,28 @@ export default function App() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleSaveName();
                   }}
-                  className="flex-1 rounded-xl bg-[#111318] border border-white/10 px-3.5 py-2.5 text-sm text-white"
+                  className="ac-input"
                 />
                 <button
                   type="button"
                   onClick={handleSaveName}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#38BDF8] hover:bg-[#7DD3FC] text-[#0B0D12] text-sm font-semibold cursor-pointer shrink-0"
+                  className="ac-save-btn"
                 >
-                  <Check className="w-4 h-4" />
-                  <span>{t.save}</span>
+                  <Check className="ac-icon-sm" />
+                  <span className="ac-tool-mode-text">{t.save}</span>
                 </button>
               </div>
             </div>
 
-            {/* Secondary quick actions */}
-            <div className="space-y-2 pt-1">
+            <div>
               {typeof window !== 'undefined' && window.AndroidTVBridge?.openSystemCastSettings && (
                 <button
                   type="button"
                   onClick={() => window.AndroidTVBridge?.openSystemCastSettings?.()}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#2E3138] hover:bg-[#3A3E47] text-sm text-white cursor-pointer"
+                  className="ac-sec-btn"
                 >
-                  <ExternalLink className="w-4 h-4 text-[#38BDF8]" />
-                  <span>{t.systemCast}</span>
+                  <ExternalLink className="ac-icon-sm ac-icon-sky" />
+                  <span className="ac-btn-text-gap">{t.systemCast}</span>
                 </button>
               )}
 
@@ -1166,10 +1167,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={install}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#2E3138] hover:bg-[#3A3E47] text-sm text-white cursor-pointer"
+                  className="ac-sec-btn"
                 >
-                  <Download className="w-4 h-4 text-[#38BDF8]" />
-                  <span>{t.installApp}</span>
+                  <Download className="ac-icon-sm ac-icon-sky" />
+                  <span className="ac-btn-text-gap">{t.installApp}</span>
                 </button>
               )}
 
@@ -1178,20 +1179,20 @@ export default function App() {
                   type="button"
                   onClick={handleDownloadApkZip}
                   disabled={downloadingZip}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#2E3138] hover:bg-[#3A3E47] disabled:opacity-50 text-sm text-white cursor-pointer"
+                  className="ac-sec-btn"
                 >
-                  <Download className="w-4 h-4 text-[#38BDF8]" />
-                  <span>{downloadingZip ? '...' : t.downloadApk}</span>
+                  <Download className="ac-icon-sm ac-icon-sky" />
+                  <span className="ac-btn-text-gap">{downloadingZip ? '...' : t.downloadApk}</span>
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={() => setLang((prev) => (prev === 'km' ? 'en' : 'km'))}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#252830] hover:bg-[#2E3138] text-sm text-slate-300 cursor-pointer"
+                className="ac-sec-btn ac-sec-btn-muted"
               >
-                <Globe className="w-4 h-4" />
-                <span>{t.langSwitch}</span>
+                <Globe className="ac-icon-sm" />
+                <span className="ac-btn-text-gap">{t.langSwitch}</span>
               </button>
             </div>
           </div>
