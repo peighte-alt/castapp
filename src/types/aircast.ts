@@ -123,6 +123,7 @@ declare global {
           usb?: boolean;
         }>;
       }>;
+      createDesktopShortcut?: () => Promise<{ ok: boolean; path?: string; existed?: boolean; error?: string }>;
       updateDiscoveryInfo?: (name: string, deviceType: string, pin: string) => void;
       openExternal?: (url: string) => void;
     };

@@ -103,6 +103,9 @@ const COPY = {
     exeShort: 'ទាញយក .EXE',
     httpBlockedCast:
       'Browser លើ HTTP ធម្មតាមិនអនុញ្ញាតចាប់អេក្រង់ទេ — សូមទាញយក AirCast-PC.exe ឬបើកតាម 127.0.0.1:3000',
+    createShortcut: 'បង្កើត Shortcut លើ Desktop',
+    shortcutCreated: 'បានបង្កើត Shortcut "AirCast PC" លើ Desktop រួចរាល់',
+    shortcutFailed: 'មិនអាចបង្កើត Shortcut លើ Desktop បានទេ',
   },
   en: {
     title: 'Wireless Projection',
@@ -170,6 +173,9 @@ const COPY = {
     exeShort: 'Get .EXE',
     httpBlockedCast:
       'Browsers block screen capture over plain LAN HTTP — download AirCast-PC.exe or open via 127.0.0.1:3000',
+    createShortcut: 'Create Desktop Shortcut',
+    shortcutCreated: 'Created "AirCast PC" shortcut on Desktop',
+    shortcutFailed: 'Could not create Desktop shortcut',
   },
 };
 
@@ -2035,6 +2041,20 @@ export default function App() {
                     : t.usbCheckBtn}
                 </span>
               </button>
+
+              {isDesktopApp && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await window.AirCastDesktop?.createDesktopShortcut?.();
+                    showToast(res?.ok ? t.shortcutCreated : t.shortcutFailed, res?.ok ? 'success' : 'error');
+                  }}
+                  className="ac-sec-btn"
+                >
+                  <MonitorDown className="ac-icon-sm ac-icon-sky" />
+                  <span className="ac-btn-text-gap">{t.createShortcut}</span>
+                </button>
+              )}
 
               {!isAndroidApp && !isDesktopApp && (
                 <a

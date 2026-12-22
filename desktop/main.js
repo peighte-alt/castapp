@@ -161,10 +161,42 @@ if (!gotLock) {
         throw new Error('Could not start local AirCast HTTP server on any port.');
       }
 
+      function createDesktopShortcut(force = false) {
+        if (process.platform !== 'win32') {
+          return { ok: false, error: 'Windows only' };
+        }
+        try {
+          const desktopDir = app.getPath('desktop');
+          const shortcutPath = path.join(desktopDir, 'AirCast PC.lnk');
+          const exists = fs.existsSync(shortcutPath);
+          if (exists && !force) {
+            return { ok: true, path: shortcutPath, existed: true };
+          }
+          // For portable electron-builder exe, PORTABLE_EXECUTABLE_FILE is the real downloaded .exe path (not %TEMP%!).
+          const targetExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+          const ok = shell.writeShortcutLink(shortcutPath, exists ? 'replace' : 'create', {
+            target: targetExe,
+            cwd: path.dirname(targetExe),
+            description: 'AirCast TV Offline - Wireless & USB Screen Mirroring',
+            icon: targetExe,
+            iconIndex: 0,
+          });
+          return { ok: Boolean(ok), path: shortcutPath };
+        } catch (err) {
+          logError('createDesktopShortcut', err);
+          return { ok: false, error: err && err.message ? String(err.message) : String(err) };
+        }
+      }
+
+      if (process.platform === 'win32' && (process.env.PORTABLE_EXECUTABLE_FILE || app.isPackaged)) {
+        createDesktopShortcut(false);
+      }
+
       ipcMain.handle('aircast:get-peers', () => (localServer ? localServer.getPeers() : []));
       ipcMain.handle('aircast:scan-usb', () =>
         localServer ? localServer.scanUsb() : { connected: false, peers: [] }
       );
+      ipcMain.handle('aircast:create-shortcut', () => createDesktopShortcut(true));
       ipcMain.on('aircast:update-discovery', (_evt, info) => {
         if (localServer) localServer.updateDiscoveryInfo(info);
       });
