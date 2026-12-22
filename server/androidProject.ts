@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import fs from 'fs';
 import path from 'path';
+import { buildDesktopUsbLauncherZip } from './usbLauncher.ts';
 
 export interface AndroidProjectConfig {
   appName: string;
@@ -179,6 +180,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.UiModeManager
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -190,6 +192,8 @@ import android.hardware.usb.UsbManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
@@ -206,11 +210,14 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : ComponentActivity() {
 
@@ -372,6 +379,12 @@ ${keepAwakeFlag}
                             } catch (_: Exception) {
                             }
                         }
+                    }
+                }
+
+                setDownloadListener { url, _, _, _, _ ->
+                    if (url.contains("desktop-usb-launcher") || url.contains("AirCast-PC-USB-Launcher.zip")) {
+                        saveAssetZipToDownloads("www/AirCast-PC-USB-Launcher.zip", "AirCast-PC-USB-Launcher.zip")
                     }
                 }
             }
@@ -601,6 +614,55 @@ ${keepAwakeFlag}
         }
     }
 
+    private fun saveAssetZipToDownloads(assetPath: String, fileName: String): Boolean {
+        return try {
+            val bytes = assets.open(assetPath).use { it.readBytes() }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Unable to create Downloads entry")
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: throw IllegalStateException("Unable to open Downloads stream")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                val targetFile = try {
+                    val f = File(dir, fileName)
+                    FileOutputStream(f).use { it.write(bytes) }
+                    f
+                } catch (_: Throwable) {
+                    val fallbackDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                    if (!fallbackDir.exists()) fallbackDir.mkdirs()
+                    val f = File(fallbackDir, fileName)
+                    FileOutputStream(f).use { it.write(bytes) }
+                    f
+                }
+                if (!targetFile.exists()) return false
+            }
+            runOnUiThread {
+                Toast.makeText(this, "Saved to Downloads: \$fileName", Toast.LENGTH_LONG).show()
+            }
+            true
+        } catch (_: Throwable) {
+            runOnUiThread {
+                Toast.makeText(this, "Unable to save \$fileName", Toast.LENGTH_SHORT).show()
+            }
+            false
+        }
+    }
+
     override fun onDestroy() {
         if (usbReceiverRegistered) {
             try {
@@ -763,6 +825,14 @@ ${keepAwakeFlag}
                     false
                 }
             }
+        }
+
+        @JavascriptInterface
+        fun savePcUsbLauncherToDownloads(): Boolean {
+            return activity.saveAssetZipToDownloads(
+                "www/AirCast-PC-USB-Launcher.zip",
+                "AirCast-PC-USB-Launcher.zip"
+            )
         }
 
         @JavascriptInterface
@@ -1232,6 +1302,30 @@ class LocalLanServer(
             "/api/rooms" -> {
                 val json = JSONObject().put("rooms", buildRoomsJsonArray())
                 sendJson(output, "200 OK", json, includeBody)
+                return
+            }
+
+            "/api/download/desktop-usb-launcher" -> {
+                val zipBytes = readAssetBytes("www/AirCast-PC-USB-Launcher.zip")
+                if (zipBytes == null) {
+                    sendJson(output, "404 Not Found", JSONObject().put("error", "Launcher ZIP not bundled"), includeBody)
+                    return
+                }
+                val header = buildString {
+                    append("HTTP/1.1 200 OK\\r\\n")
+                    append("Content-Type: application/zip\\r\\n")
+                    append("Content-Disposition: attachment; filename=\\"AirCast-PC-USB-Launcher.zip\\"\\r\\n")
+                    append("Content-Length: ").append(zipBytes.size).append("\\r\\n")
+                    append("Cache-Control: no-cache\\r\\n")
+                    append("Connection: close\\r\\n")
+                    append("Access-Control-Allow-Origin: *\\r\\n")
+                    append("\\r\\n")
+                }
+                output.write(header.toByteArray(Charsets.ISO_8859_1))
+                if (includeBody) {
+                    output.write(zipBytes)
+                }
+                output.flush()
                 return
             }
         }
@@ -3453,6 +3547,12 @@ dependencies {
   } else if (fs.existsSync(standalonePath)) {
     zip.file('app/src/main/assets/www/index.html', fs.readFileSync(standalonePath));
   }
+
+  // Embed PC & USB Plug-and-Play Launcher ZIP directly in APK assets for 100% offline download on phone/tablet
+  const { buffer: launcherZipBuffer } = await buildDesktopUsbLauncherZip(
+    config.launchMode === 'lan_server' && config.serverUrl ? config.serverUrl : undefined
+  );
+  zip.file('app/src/main/assets/www/AirCast-PC-USB-Launcher.zip', launcherZipBuffer);
 
   // GitHub Actions workflow + local build scripts + README
   zip.file('.github/workflows/build-apk.yml', generateGithubWorkflow());

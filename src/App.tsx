@@ -84,6 +84,8 @@ const COPY = {
     usbCheckBtn: 'ស្វែងរក / ភ្ជាប់ USB ភ្លាម',
     usbTetherBtn: 'បើក USB Tethering លើឧបករណ៍',
     usbDownloadLauncher: 'ទាញយកកម្មវិធីកុំព្យូទ័រ & USB (.ZIP)',
+    pcZipShort: 'ទាញយក PC (.ZIP)',
+    savedDownloads: 'បានរក្សាទុកក្នុង Downloads: AirCast-PC-USB-Launcher.zip',
     usbStep1: '១. ងាយបំផុត (មិនបាច់ Wi-Fi): ដោតខ្សែ USB ពីទូរសព្ទ/Tablet ទៅកុំព្យូទ័រ រួចបើក "USB Tethering" — ភ្ជាប់ភ្លាម!',
     usbStep2: '២. ដោតដំណើរការស្វ័យប្រវត្តិ (ADB): ទាញយក USB Launcher (.ZIP) ខាងក្រោម ដើម្បីដោតខ្សែភ្លាមបើកភ្លាម។',
     usbDirectReady: 'រកឃើញឧបករណ៍ USB រួចរាល់ — កំពុងភ្ជាប់...',
@@ -141,6 +143,8 @@ const COPY = {
     usbCheckBtn: 'Detect / Connect USB Now',
     usbTetherBtn: 'Open USB Tethering Settings',
     usbDownloadLauncher: 'Download PC & USB Launcher (.ZIP)',
+    pcZipShort: 'Get PC (.ZIP)',
+    savedDownloads: 'Saved to Downloads: AirCast-PC-USB-Launcher.zip',
     usbStep1: '1. Zero-setup (no Wi-Fi): Plug USB cable phone/tablet to PC and turn ON "USB Tethering" — connects instantly.',
     usbStep2: '2. Auto Plug & Play (ADB): Download the USB Launcher (.ZIP) below to auto-open on every USB plug-in.',
     usbDirectReady: 'USB device ready — connecting...',
@@ -970,6 +974,13 @@ export default function App() {
   const handleDownloadUsbLauncher = async () => {
     setDownloadingUsbZip(true);
     try {
+      // Inside Android phone/tablet APK -> save bundled ZIP straight to Downloads folder (works 100% offline!)
+      if (window.AndroidTVBridge?.savePcUsbLauncherToDownloads) {
+        const ok = window.AndroidTVBridge.savePcUsbLauncherToDownloads();
+        showToast(ok ? t.savedDownloads : 'Download failed', ok ? 'success' : 'error');
+        return;
+      }
+
       const originParam = encodeURIComponent(window.location.origin);
       const res = await fetch(`/api/download/desktop-usb-launcher?origin=${originParam}`);
       if (!res.ok) throw new Error('download failed');
@@ -1519,7 +1530,19 @@ export default function App() {
                 {usbConnected ? usbDeviceName || 'USB' : t.usbBtn}
               </span>
             </button>
-            {!isAndroidApp && (
+            {isAndroidApp ? (
+              <button
+                type="button"
+                onClick={handleDownloadUsbLauncher}
+                disabled={downloadingUsbZip}
+                className="ac-quick-btn"
+              >
+                <Download className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-tool-mode-text">
+                  {downloadingUsbZip ? '...' : t.pcZipShort}
+                </span>
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={handleInstallDesktopOrBrowser}
@@ -1596,19 +1619,17 @@ export default function App() {
                 </button>
               )}
 
-              {!isAndroidApp && (
-                <button
-                  type="button"
-                  onClick={handleDownloadUsbLauncher}
-                  disabled={downloadingUsbZip}
-                  className="ac-sec-btn ac-sec-btn-muted"
-                >
-                  <Download className="ac-icon-sm ac-icon-sky" />
-                  <span className="ac-btn-text-gap">
-                    {downloadingUsbZip ? '...' : t.usbDownloadLauncher}
-                  </span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleDownloadUsbLauncher}
+                disabled={downloadingUsbZip}
+                className="ac-sec-btn ac-sec-btn-muted"
+              >
+                <Download className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-btn-text-gap">
+                  {downloadingUsbZip ? '...' : t.usbDownloadLauncher}
+                </span>
+              </button>
             </div>
           </div>
         </div>

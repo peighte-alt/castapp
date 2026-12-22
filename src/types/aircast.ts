@@ -87,6 +87,7 @@ declare global {
       isUsbConnected?: () => boolean;
       getUsbDeviceName?: () => string;
       openUsbTetheringSettings?: () => boolean;
+      savePcUsbLauncherToDownloads?: () => boolean;
       openSystemCastSettings?: () => boolean;
     };
   }
