@@ -697,6 +697,27 @@ body,
   margin-left: 8px;
 }
 
+.ac-pc-cast-box {
+  margin-top: 12px;
+  margin-bottom: 12px;
+}
+
+.ac-input-full {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-right: 0;
+  margin-bottom: 8px;
+}
+
+.ac-primary-btn-full {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 11px 16px;
+}
+
 /* Android TV D-Pad & Keyboard Focus Ring (works in all WebViews) */
 button:focus,
 button:focus-visible,

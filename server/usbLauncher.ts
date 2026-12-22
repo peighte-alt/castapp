@@ -174,6 +174,8 @@ function buildStandalonePcHtml(customOrigin: string): string {
       <div style="margin-top:6px;"><strong>វិធី ៣ (Local Server):</strong> ប្រសិនបើមាន Node.js លើកុំព្យូទ័រ កម្មវិធីនឹងបើក <code>http://127.0.0.1:3000</code> ស្វ័យប្រវត្តិ។</div>
     </div>
 
+    <button class="sec" id="castPcBtn" type="button" style="background:rgba(56,189,248,0.18);color:#7DD3FC;border:1px solid rgba(56,189,248,0.45);">បញ្ចាំងអេក្រង់កុំព្យូទ័រ → ទូរសព្ទ / TV</button>
+    <button class="sec" id="stopPcBtn" type="button" style="display:none;background:rgba(244,63,94,0.22);color:#FDA4AF;border:1px solid rgba(244,63,94,0.45);">បញ្ឈប់ការបញ្ចាំង</button>
     <button class="sec" id="usbBtn" type="button">សាកភ្ជាប់ USB ផ្ទាល់ (127.0.0.1:3001)</button>
     <button class="sec" id="localBtn" type="button">បើក PC Local Server (127.0.0.1:3000)</button>
   </div>
@@ -184,6 +186,8 @@ function buildStandalonePcHtml(customOrigin: string): string {
     const msgEl = document.getElementById('msg');
     const statusText = document.getElementById('statusText');
     const dot = document.getElementById('dot');
+    const castPcBtn = document.getElementById('castPcBtn');
+    const stopPcBtn = document.getElementById('stopPcBtn');
 
     try {
       const last = localStorage.getItem('aircast_last_addr');
@@ -231,16 +235,199 @@ function buildStandalonePcHtml(customOrigin: string): string {
       }
     }
 
+    // ---- Direct PC Screen + Audio -> Phone / Tablet / TV Casting ----
+    let isCastingPc = false;
+    let castStream = null;
+    let castVideo = null;
+    let castAudioCtx = null;
+    let castProcessor = null;
+    let castTargetBase = '';
+    let castPin = '';
+
+    function stopPcCast(notifyServer) {
+      const wasActive = isCastingPc;
+      isCastingPc = false;
+      if (castProcessor) { try { castProcessor.disconnect(); } catch {} castProcessor = null; }
+      if (castAudioCtx) { try { castAudioCtx.close(); } catch {} castAudioCtx = null; }
+      if (castStream) { castStream.getTracks().forEach((tr) => tr.stop()); castStream = null; }
+      if (castVideo) { castVideo.srcObject = null; castVideo = null; }
+      castPcBtn.style.display = '';
+      stopPcBtn.style.display = 'none';
+      if (notifyServer && castTargetBase && castPin) {
+        fetch(castTargetBase + '/api/mirror/stop?pin=' + encodeURIComponent(castPin) + '&by=sender', { method: 'POST' }).catch(() => {});
+      }
+      if (wasActive) {
+        dot.className = 'dot';
+        statusText.textContent = 'បានបញ្ឈប់ការបញ្ចាំងអេក្រង់កុំព្យូទ័រ';
+      }
+    }
+
+    async function findTargetPhone() {
+      const candidates = [];
+      const typed = normalizeUrl(addrInput.value);
+      if (typed) candidates.push(typed);
+      candidates.push('http://127.0.0.1:3001');
+      if (CUSTOM_ORIGIN) candidates.push(CUSTOM_ORIGIN);
+      for (const base of candidates) {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 1400);
+          const res = await fetch(base + '/api/rooms', { signal: ctrl.signal, cache: 'no-store' });
+          clearTimeout(timer);
+          if (!res.ok) continue;
+          const data = await res.json();
+          const room = data && Array.isArray(data.rooms) ? data.rooms[0] : null;
+          if (room && room.pin) {
+            return { base, pin: room.pin, name: room.name || 'Phone' };
+          }
+        } catch {}
+      }
+      return null;
+    }
+
+    async function startPcCast() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        msgEl.className = 'msg';
+        msgEl.textContent = 'Browser មិនអនុញ្ញាតចាប់អេក្រង់ពី file:// — សូមបើកតាម http://127.0.0.1:3000 ឬ USB (127.0.0.1:3001)។';
+        return;
+      }
+      msgEl.className = 'msg';
+      msgEl.textContent = 'កំពុងស្វែងរកទូរសព្ទ/Tablet...';
+      const target = await findTargetPhone();
+      if (!target) {
+        msgEl.className = 'msg';
+        msgEl.textContent = 'សូមវាយ IP ទូរសព្ទ (ឧ. 192.168.42.129:3000) ហើយប្រាកដថាបានបើក AirCast លើទូរសព្ទ។';
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        });
+        castStream = stream;
+        castTargetBase = target.base;
+        castPin = target.pin;
+        isCastingPc = true;
+        scanning = false;
+
+        try { localStorage.setItem('aircast_last_addr', target.base); } catch {}
+        addrInput.value = target.base;
+        dot.className = 'dot ok';
+        statusText.textContent = 'កំពុងបញ្ចាំងអេក្រង់ PC ទៅ ' + target.name;
+        msgEl.className = 'msg ok';
+        msgEl.textContent = 'កំពុងបញ្ជូនរូបភាព HD + សំឡេង...';
+        castPcBtn.style.display = 'none';
+        stopPcBtn.style.display = '';
+
+        const vTrack = stream.getVideoTracks()[0];
+        if (vTrack) vTrack.onended = () => stopPcCast(true);
+
+        const video = document.createElement('video');
+        video.srcObject = stream;
+        video.muted = true;
+        video.playsInline = true;
+        castVideo = video;
+        await video.play();
+
+        // Optional PC system/tab audio -> PCM16 stream
+        const audioTracks = stream.getAudioTracks();
+        if (audioTracks.length > 0) {
+          try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            const ctx = new AudioCtx();
+            castAudioCtx = ctx;
+            const src = ctx.createMediaStreamSource(new MediaStream(audioTracks));
+            const proc = ctx.createScriptProcessor(4096, 1, 1);
+            castProcessor = proc;
+            const sr = ctx.sampleRate || 44100;
+            const audioUrl = target.base + '/api/mirror/audio?pin=' + encodeURIComponent(target.pin) + '&sr=' + sr + '&ch=1';
+            let audioBusy = false;
+            proc.onaudioprocess = (ev) => {
+              if (!isCastingPc || audioBusy) return;
+              const f32 = ev.inputBuffer.getChannelData(0);
+              const pcm = new Int16Array(f32.length);
+              for (let i = 0; i < f32.length; i++) {
+                const s = Math.max(-1, Math.min(1, f32[i]));
+                pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+              }
+              audioBusy = true;
+              fetch(audioUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: pcm.buffer,
+              })
+                .then((r) => { if (r.status === 410) stopPcCast(false); })
+                .catch(() => {})
+                .finally(() => { audioBusy = false; });
+            };
+            src.connect(proc);
+            proc.connect(ctx.destination);
+          } catch {}
+        }
+
+        // HD JPEG frame loop with backpressure control
+        const canvas = document.createElement('canvas');
+        const ctx2d = canvas.getContext('2d');
+        const frameUrl = target.base + '/api/mirror/frame?pin=' + encodeURIComponent(target.pin) + '&name=Computer';
+        let failures = 0;
+
+        async function sendNextFrame() {
+          if (!isCastingPc || !video.videoWidth || !video.videoHeight) {
+            if (isCastingPc) setTimeout(sendNextFrame, 60);
+            return;
+          }
+          const maxEdge = 1280;
+          const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
+          const w = Math.max(2, Math.round(video.videoWidth * scale));
+          const h = Math.max(2, Math.round(video.videoHeight * scale));
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+          ctx2d.drawImage(video, 0, 0, w, h);
+          canvas.toBlob(async (blob) => {
+            if (!isCastingPc) return;
+            if (!blob) { setTimeout(sendNextFrame, 40); return; }
+            try {
+              const res = await fetch(frameUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'image/jpeg' },
+                body: blob,
+              });
+              if (res.status === 410) {
+                stopPcCast(false);
+                return;
+              }
+              failures = res.ok ? 0 : failures + 1;
+            } catch {
+              failures++;
+            }
+            if (failures >= 15) {
+              stopPcCast(false);
+              return;
+            }
+            setTimeout(sendNextFrame, 30);
+          }, 'image/jpeg', 0.78);
+        }
+        sendNextFrame();
+      } catch {
+        stopPcCast(false);
+      }
+    }
+
     document.getElementById('goBtn').addEventListener('click', () => connectTo(addrInput.value));
     addrInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') connectTo(addrInput.value);
     });
+    castPcBtn.addEventListener('click', startPcCast);
+    stopPcBtn.addEventListener('click', () => stopPcCast(true));
     document.getElementById('usbBtn').addEventListener('click', () => connectTo('http://127.0.0.1:3001', '/?usb=1'));
     document.getElementById('localBtn').addEventListener('click', () => connectTo('http://127.0.0.1:3000', '/'));
 
     let scanning = true;
     async function autoScan() {
-      if (!scanning) return;
+      if (!scanning || isCastingPc) return;
       const targets = [
         { url: 'http://127.0.0.1:3001', suffix: '/?usb=1', label: 'USB Direct (3001)' },
         { url: 'http://127.0.0.1:3000', suffix: '/', label: 'PC Local Server (3000)' },
@@ -250,6 +437,7 @@ function buildStandalonePcHtml(customOrigin: string): string {
       }
       for (const target of targets) {
         if (await probe(target.url, 800)) {
+          if (isCastingPc || !scanning) return;
           scanning = false;
           dot.className = 'dot ok';
           statusText.textContent = 'រកឃើញ ' + target.label + ' — កំពុងបើក...';

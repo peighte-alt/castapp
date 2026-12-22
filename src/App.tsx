@@ -95,6 +95,10 @@ const COPY = {
     pcGuideToast: 'ចុចរូប Install នៅចុងរបា URL ក្នុង Chrome/Edge ឬទាញយក .ZIP ខាងក្រោម',
     iosInstallHint: 'លើ iPhone/iPad៖ ចុច Share → Add to Home Screen',
     alreadyInstalled: 'បានដំឡើងជាកម្មវិធីរួចរាល់',
+    castPcToPhone: 'បញ្ចាំងអេក្រង់កុំព្យូទ័រ → ទូរសព្ទ',
+    targetPhoneIp: 'IP ទូរសព្ទ / Tablet (USB ឬ Wi-Fi)',
+    targetPhoneMissing: 'សូមវាយ IP ទូរសព្ទ (ឧ. 192.168.42.129:3000) ហើយបើក AirCast លើទូរសព្ទ',
+    castPcStarted: (name: string) => `កំពុងបញ្ចាំងអេក្រង់ PC ទៅ ${name}`,
   },
   en: {
     title: 'Wireless Projection',
@@ -154,6 +158,10 @@ const COPY = {
     pcGuideToast: 'Click the Install icon in Chrome/Edge address bar or download the .ZIP below.',
     iosInstallHint: 'On iPhone/iPad: tap Share → Add to Home Screen',
     alreadyInstalled: 'App is already installed',
+    castPcToPhone: 'Cast Computer Screen → Phone',
+    targetPhoneIp: 'Phone / Tablet IP (USB or Wi-Fi)',
+    targetPhoneMissing: 'Enter phone IP (e.g. 192.168.42.129:3000) and keep AirCast open on phone',
+    castPcStarted: (name: string) => `Casting PC screen to ${name}`,
   },
 };
 
@@ -211,6 +219,13 @@ export default function App() {
   const [castState, setCastState] = useState<'idle' | 'connecting' | 'casting'>('idle');
   const [targetName, setTargetName] = useState('');
   const [nativeCasting, setNativeCasting] = useState(false);
+  const [targetPhoneIp, setTargetPhoneIp] = useState<string>(() => {
+    try {
+      return localStorage.getItem('aircast_last_addr') || '';
+    } catch {
+      return '';
+    }
+  });
 
   // Receiving state (auto fullscreen when another device casts here)
   const [receiveMode, setReceiveMode] = useState<'idle' | 'webrtc' | 'mjpeg'>('idle');
@@ -254,6 +269,12 @@ export default function App() {
   const sendStreamRef = useRef<MediaStream | null>(null);
   const sendPcRef = useRef<RTCPeerConnection | null>(null);
   const receivePcRef = useRef<RTCPeerConnection | null>(null);
+  const directCastActiveRef = useRef<boolean>(false);
+  const directCastTargetRef = useRef<{ base: string; pin: string } | null>(null);
+  const directCastVideoRef = useRef<HTMLVideoElement | null>(null);
+  const directCastAudioCtxRef = useRef<AudioContext | null>(null);
+  const directCastProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const directCastTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const isMutedRef = useRef<boolean>(false);
@@ -520,7 +541,40 @@ export default function App() {
     setReceiveFrom('');
   }, [receiveMode, selfPin, stopPcmAudio]);
 
+  const stopDirectPcCast = useCallback((notifyServer = false) => {
+    directCastActiveRef.current = false;
+    if (directCastTimerRef.current) {
+      window.clearTimeout(directCastTimerRef.current);
+      directCastTimerRef.current = null;
+    }
+    if (directCastProcessorRef.current) {
+      try {
+        directCastProcessorRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      directCastProcessorRef.current = null;
+    }
+    if (directCastAudioCtxRef.current) {
+      directCastAudioCtxRef.current.close().catch(() => {});
+      directCastAudioCtxRef.current = null;
+    }
+    if (directCastVideoRef.current) {
+      directCastVideoRef.current.srcObject = null;
+      directCastVideoRef.current = null;
+    }
+    const target = directCastTargetRef.current;
+    directCastTargetRef.current = null;
+    if (notifyServer && target) {
+      fetch(
+        `${target.base}/api/mirror/stop?pin=${encodeURIComponent(target.pin)}&by=sender`,
+        { method: 'POST' }
+      ).catch(() => {});
+    }
+  }, []);
+
   const stopCasting = useCallback(() => {
+    stopDirectPcCast(true);
     if (nativeCasting || window.AndroidTVBridge?.isNativeScreenCasting?.()) {
       window.AndroidTVBridge?.stopNativeScreenCast?.();
       setNativeCasting(false);
@@ -536,7 +590,7 @@ export default function App() {
     setCastState('idle');
     setTargetName('');
     sendSignal({ type: 'room:leave' });
-  }, [nativeCasting, sendSignal]);
+  }, [nativeCasting, sendSignal, stopDirectPcCast]);
 
   // Handle incoming WebSocket signaling for both sending and receiving
   useEffect(() => {
@@ -1017,6 +1071,212 @@ export default function App() {
     }
     setShowUsbPanel(true);
     showToast(t.pcGuideToast, 'info');
+  };
+
+  const handleCastPcToPhone = async () => {
+    if (!supportsDisplayMedia) {
+      showToast(t.unsupportedCast, 'warning');
+      return;
+    }
+
+    const normalizeBase = (raw: string) => {
+      let val = raw.trim();
+      if (!val) return '';
+      if (!/^https?:\/\//i.test(val)) {
+        if (!/:\d+/.test(val)) val = `${val.replace(/\/+$/, '')}:3000`;
+        val = `http://${val}`;
+      }
+      return val.replace(/\/+$/, '');
+    };
+
+    const candidates: string[] = [];
+    const typed = normalizeBase(targetPhoneIp);
+    if (typed) candidates.push(typed);
+    if (
+      window.location.origin.startsWith('http') &&
+      !window.location.hostname.includes('.run.app')
+    ) {
+      candidates.push(window.location.origin);
+    }
+    candidates.push('http://127.0.0.1:3001');
+
+    let target: { base: string; pin: string; name: string } | null = null;
+    for (const base of Array.from(new Set(candidates))) {
+      try {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 1400);
+        const res = await fetch(`${base}/api/rooms`, { signal: ctrl.signal, cache: 'no-store' });
+        window.clearTimeout(timer);
+        if (!res.ok) continue;
+        const data = (await res.json()) as {
+          rooms?: Array<{ pin?: string; name?: string }>;
+        };
+        const room = data.rooms?.find((r) => r.pin && r.pin !== selfPin) || data.rooms?.[0];
+        if (room?.pin) {
+          target = { base, pin: room.pin, name: room.name || 'Phone' };
+          break;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+
+    if (!target) {
+      showToast(t.targetPhoneMissing, 'warning');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30, max: 30 },
+        },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+
+      stopDirectPcCast(false);
+      sendStreamRef.current = stream;
+      directCastTargetRef.current = { base: target.base, pin: target.pin };
+      directCastActiveRef.current = true;
+      setTargetPhoneIp(target.base);
+      try {
+        localStorage.setItem('aircast_last_addr', target.base);
+      } catch {
+        // ignore storage error
+      }
+      setTargetName(target.name);
+      setCastState('casting');
+      setShowUsbPanel(false);
+      showToast(t.castPcStarted(target.name), 'success');
+
+      const vTrack = stream.getVideoTracks()[0];
+      if (vTrack) vTrack.onended = () => stopCasting();
+
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      video.playsInline = true;
+      directCastVideoRef.current = video;
+      await video.play();
+
+      // Optional PC system/tab audio -> live PCM16 stream
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length > 0) {
+        try {
+          const AudioContextCtor =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext })
+              .webkitAudioContext;
+          if (AudioContextCtor) {
+            const ctx = new AudioContextCtor();
+            directCastAudioCtxRef.current = ctx;
+            const src = ctx.createMediaStreamSource(new MediaStream(audioTracks));
+            const proc = ctx.createScriptProcessor(4096, 1, 1);
+            directCastProcessorRef.current = proc;
+            const sr = ctx.sampleRate || 44100;
+            const audioUrl = `${target.base}/api/mirror/audio?pin=${encodeURIComponent(
+              target.pin
+            )}&sr=${sr}&ch=1`;
+            let audioBusy = false;
+            proc.onaudioprocess = (ev) => {
+              if (!directCastActiveRef.current || audioBusy) return;
+              const f32 = ev.inputBuffer.getChannelData(0);
+              const pcm = new Int16Array(f32.length);
+              for (let i = 0; i < f32.length; i++) {
+                const s = Math.max(-1, Math.min(1, f32[i]));
+                pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+              }
+              audioBusy = true;
+              fetch(audioUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/octet-stream' },
+                body: pcm.buffer,
+              })
+                .then((r) => {
+                  if (r.status === 410) {
+                    stopDirectPcCast(false);
+                    setCastState('idle');
+                    setTargetName('');
+                    sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+                    sendStreamRef.current = null;
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  audioBusy = false;
+                });
+            };
+            src.connect(proc);
+            proc.connect(ctx.destination);
+          }
+        } catch {
+          // keep video casting even if audio capture unavailable
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      const ctx2d = canvas.getContext('2d');
+      const frameUrl = `${target.base}/api/mirror/frame?pin=${encodeURIComponent(
+        target.pin
+      )}&name=${encodeURIComponent(deviceName)}`;
+      let failures = 0;
+
+      const sendNextFrame = () => {
+        if (!directCastActiveRef.current) return;
+        if (!video.videoWidth || !video.videoHeight || !ctx2d) {
+          directCastTimerRef.current = window.setTimeout(sendNextFrame, 60);
+          return;
+        }
+        const maxEdge = 1280;
+        const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
+        const w = Math.max(2, Math.round(video.videoWidth * scale));
+        const h = Math.max(2, Math.round(video.videoHeight * scale));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        ctx2d.drawImage(video, 0, 0, w, h);
+        canvas.toBlob(
+          async (blob) => {
+            if (!directCastActiveRef.current) return;
+            if (!blob) {
+              directCastTimerRef.current = window.setTimeout(sendNextFrame, 40);
+              return;
+            }
+            try {
+              const res = await fetch(frameUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'image/jpeg' },
+                body: blob,
+              });
+              if (res.status === 410) {
+                stopCasting();
+                return;
+              }
+              failures = res.ok ? 0 : failures + 1;
+            } catch {
+              failures++;
+            }
+            if (failures >= 15) {
+              stopCasting();
+              return;
+            }
+            directCastTimerRef.current = window.setTimeout(sendNextFrame, 30);
+          },
+          'image/jpeg',
+          0.78
+        );
+      };
+      sendNextFrame();
+    } catch {
+      stopCasting();
+    }
   };
 
   const handleDetectOrConnectUsb = async () => {
@@ -1608,6 +1868,33 @@ export default function App() {
                 );
               })()}
             </div>
+
+            {!isAndroidApp && supportsDisplayMedia && (
+              <div className="ac-pc-cast-box">
+                <label htmlFor="pc-target-ip" className="ac-field-label">
+                  {t.targetPhoneIp}
+                </label>
+                <input
+                  id="pc-target-ip"
+                  type="text"
+                  value={targetPhoneIp}
+                  placeholder="192.168.42.129:3000"
+                  onChange={(e) => setTargetPhoneIp(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleCastPcToPhone();
+                  }}
+                  className="ac-input ac-input-full"
+                />
+                <button
+                  type="button"
+                  onClick={handleCastPcToPhone}
+                  className="ac-save-btn ac-primary-btn-full"
+                >
+                  <Laptop className="ac-icon-sm" />
+                  <span className="ac-btn-text-gap">{t.castPcToPhone}</span>
+                </button>
+              </div>
+            )}
 
             <div>
               <button
