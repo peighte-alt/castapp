@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Cast,
   Check,
   Download,
   ExternalLink,
@@ -13,6 +14,7 @@ import {
   MonitorDown,
   MousePointer2,
   Power,
+  RefreshCw,
   Scaling,
   Smartphone,
   Tablet,
@@ -117,6 +119,19 @@ const COPY = {
     touchModeOn: 'បើកបញ្ជា Touch/Mouse លើកុំព្យូទ័រ',
     touchModeOff: 'បិទបញ្ជា Touch/Mouse',
     usbBadge: 'USB',
+    connectCastBtn: 'ភ្ជាប់ / បញ្ចាំង (Connect / Cast)',
+    connectCastTitle: 'ភ្ជាប់ & បញ្ចាំងអេក្រង់',
+    nearbyDevices: 'ឧបករណ៍នៅជិត',
+    refreshDevices: 'ស្វែងរកឡើងវិញ',
+    noDevicesYet: 'មិនទាន់រកឃើញឧបករណ៍ — ដោត USB ឬវាយ IP ខាងក្រោម',
+    connectByIp: 'ភ្ជាប់តាម IP (ទូរសព្ទ / Tablet / កុំព្យូទ័រ)',
+    connectNow: 'ភ្ជាប់ / បញ្ចាំងឥឡូវ',
+    qualityLabel: 'គុណភាពវីដេអូ',
+    fpsEco: 'សន្សំ (Eco)',
+    audioBufferLabel: 'សំឡេង & ភាពរលូន',
+    audioSmooth: 'រលូន (គ្មានអាក់)',
+    audioLowLatency: 'USB លឿន (Low Latency)',
+    systemCastShort: 'Cast ប្រព័ន្ធ',
   },
   en: {
     title: 'Wireless Projection',
@@ -197,6 +212,19 @@ const COPY = {
     touchModeOn: 'PC Touch/Mouse control ON',
     touchModeOff: 'PC Touch/Mouse control OFF',
     usbBadge: 'USB',
+    connectCastBtn: 'Connect / Cast',
+    connectCastTitle: 'Connect / Cast Panel',
+    nearbyDevices: 'Nearby devices',
+    refreshDevices: 'Refresh',
+    noDevicesYet: 'No devices found yet — plug USB or enter an IP below',
+    connectByIp: 'Connect by IP (Phone / Tablet / PC)',
+    connectNow: 'Connect / Cast Now',
+    qualityLabel: 'Video quality',
+    fpsEco: 'Smooth Eco',
+    audioBufferLabel: 'Audio buffering',
+    audioSmooth: 'Smooth (No stutter)',
+    audioLowLatency: 'USB Low-Latency',
+    systemCastShort: 'System Cast',
   },
 };
 
@@ -231,6 +259,8 @@ export default function App() {
   const [draftName, setDraftName] = useState(deviceName);
   const [showHelp, setShowHelp] = useState(false);
   const [showUsbPanel, setShowUsbPanel] = useState(false);
+  const [showCastPanel, setShowCastPanel] = useState(false);
+  const [isRefreshingPeers, setIsRefreshingPeers] = useState(false);
   const [usbConnected, setUsbConnected] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -269,13 +299,23 @@ export default function App() {
       return '';
     }
   });
-  const [pcFpsMode, setPcFpsMode] = useState<'fast60' | 'hd1080'>(() => {
+  const [pcFpsMode, setPcFpsMode] = useState<'fast60' | 'hd1080' | 'saver'>(() => {
     try {
-      return localStorage.getItem('aircast_pc_fps') === 'hd1080' ? 'hd1080' : 'fast60';
+      const saved = localStorage.getItem('aircast_pc_fps');
+      if (saved === 'hd1080' || saved === 'saver') return saved;
+      return 'fast60';
     } catch {
       return 'fast60';
     }
   });
+  const [audioBufferMode, setAudioBufferMode] = useState<'smooth' | 'low'>(() => {
+    try {
+      return localStorage.getItem('aircast_audio_buf') === 'low' ? 'low' : 'smooth';
+    } catch {
+      return 'smooth';
+    }
+  });
+  const audioBufferModeRef = useRef<'smooth' | 'low'>(audioBufferMode);
   const [pcTouchControl, setPcTouchControl] = useState<boolean>(() => {
     try {
       return localStorage.getItem('aircast_pc_touch') !== '0';
@@ -327,6 +367,10 @@ export default function App() {
     sampleRate: 44100,
     channels: 2,
   });
+  const audioMetaRef = useRef<{ sampleRate: number; channels: number }>({
+    sampleRate: 44100,
+    channels: 2,
+  });
   const [isMuted, setIsMuted] = useState(false);
   const [displayMode, setDisplayMode] = useState<'contain' | 'cover' | 'fill'>(() => {
     try {
@@ -365,6 +409,7 @@ export default function App() {
   const directCastVideoRef = useRef<HTMLVideoElement | null>(null);
   const directCastAudioCtxRef = useRef<AudioContext | null>(null);
   const directCastProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const directCastAudioQueueRef = useRef<ArrayBuffer[]>([]);
   const directCastTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
@@ -664,6 +709,7 @@ export default function App() {
 
   const stopDirectPcCast = useCallback((notifyServer = false) => {
     directCastActiveRef.current = false;
+    directCastAudioQueueRef.current = [];
     if (directCastTimerRef.current) {
       window.clearTimeout(directCastTimerRef.current);
       directCastTimerRef.current = null;
@@ -725,13 +771,15 @@ export default function App() {
       const sep = streamPath.includes('?') ? '&' : '?';
       setMjpegUrl(`${streamPath}${sep}t=${Date.now()}`);
       if (latestSignal.audioUrl) {
-        setAudioStreamUrl(latestSignal.audioUrl);
         if (latestSignal.sampleRate || latestSignal.channels) {
-          setAudioMeta({
+          const nextMeta = {
             sampleRate: latestSignal.sampleRate || 44100,
             channels: latestSignal.channels === 1 ? 1 : 2,
-          });
+          };
+          audioMetaRef.current = nextMeta;
+          setAudioMeta(nextMeta);
         }
+        setAudioStreamUrl((prev) => prev || latestSignal.audioUrl || '');
       }
       if (latestSignal.controlUrl) {
         setRemoteControlUrl(latestSignal.controlUrl);
@@ -744,17 +792,25 @@ export default function App() {
       setReceiveFrom(senderLabel);
       setShowToolbar(true);
       setShowHelp(false);
+      setShowCastPanel(false);
       return;
     }
 
     if (latestSignal.type === 'mirror:audio-started') {
       const url =
         latestSignal.audioUrl || `/api/mirror/audio-stream?pin=${encodeURIComponent(selfPin)}`;
-      setAudioMeta({
+      const nextMeta = {
         sampleRate: latestSignal.sampleRate || 44100,
         channels: latestSignal.channels === 1 ? 1 : 2,
+      };
+      audioMetaRef.current = nextMeta;
+      setAudioMeta(nextMeta);
+      setAudioStreamUrl((prev) => {
+        if (prev && prev.split('?')[0] === url.split('?')[0] && prev.includes('sr=')) {
+          return prev;
+        }
+        return url;
       });
-      setAudioStreamUrl(url);
       return;
     }
 
@@ -940,7 +996,16 @@ export default function App() {
     }
   }, [isMuted]);
 
-  // Low-latency PCM16 live audio player for native Android casts
+  // Sync audio buffer mode ref without tearing down active AudioContext
+  useEffect(() => {
+    audioBufferModeRef.current = audioBufferMode;
+  }, [audioBufferMode]);
+
+  useEffect(() => {
+    audioMetaRef.current = audioMeta;
+  }, [audioMeta]);
+
+  // Smooth adaptive PCM16 live audio player with anti-click fade & auto-reconnect
   useEffect(() => {
     if (receiveMode !== 'mjpeg' || !audioStreamUrl) {
       stopPcmAudio();
@@ -966,73 +1031,110 @@ export default function App() {
     }
 
     let nextStartTime = 0;
-    let leftover = new Uint8Array(0);
+    let needsFadeIn = true;
 
-    (async () => {
-      try {
-        const sep = audioStreamUrl.includes('?') ? '&' : '?';
-        const res = await fetch(`${audioStreamUrl}${sep}t=${Date.now()}`, {
-          signal: controller.signal,
-          cache: 'no-store',
-        });
-        if (!res.ok || !res.body) return;
-
-        const srHeader = Number(res.headers.get('X-Audio-Sample-Rate'));
-        const chHeader = Number(res.headers.get('X-Audio-Channels'));
-        const sampleRate =
-          srHeader === 48000 || srHeader === 44100 || srHeader === 24000 || srHeader === 16000
-            ? srHeader
-            : audioMeta.sampleRate;
-        const channels = chHeader === 1 || chHeader === 2 ? chHeader : audioMeta.channels;
-        const frameBytes = channels * 2; // 16-bit PCM per frame
-
-        const reader = res.body.getReader();
-        while (!controller.signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done || !value) break;
-
-          const combined = new Uint8Array(leftover.length + value.length);
-          combined.set(leftover, 0);
-          combined.set(value, leftover.length);
-
-          const usableBytes = combined.length - (combined.length % frameBytes);
-          if (usableBytes <= 0) {
-            leftover = combined;
+    const runStream = async () => {
+      let attempt = 0;
+      while (!controller.signal.aborted && attempt <= 6) {
+        let leftover = new Uint8Array(0);
+        try {
+          const sep = audioStreamUrl.includes('?') ? '&' : '?';
+          const res = await fetch(`${audioStreamUrl}${sep}t=${Date.now()}`, {
+            signal: controller.signal,
+            cache: 'no-store',
+          });
+          if (!res.ok || !res.body) {
+            attempt++;
+            await new Promise((r) => window.setTimeout(r, 250));
             continue;
           }
-          leftover = combined.slice(usableBytes);
+          attempt = 0;
 
-          const totalFrames = usableBytes / frameBytes;
-          const view = new DataView(combined.buffer, combined.byteOffset, usableBytes);
-          const audioBuf = ctx.createBuffer(channels, totalFrames, sampleRate);
+          const srHeader = Number(res.headers.get('X-Audio-Sample-Rate'));
+          const chHeader = Number(res.headers.get('X-Audio-Channels'));
+          const sampleRate =
+            srHeader === 48000 || srHeader === 44100 || srHeader === 24000 || srHeader === 16000
+              ? srHeader
+              : audioMetaRef.current.sampleRate;
+          const channels =
+            chHeader === 1 || chHeader === 2 ? chHeader : audioMetaRef.current.channels;
+          const frameBytes = channels * 2;
 
-          for (let ch = 0; ch < channels; ch++) {
-            const channelData = audioBuf.getChannelData(ch);
-            for (let i = 0; i < totalFrames; i++) {
-              channelData[i] = view.getInt16(i * frameBytes + ch * 2, true) / 32768;
+          const reader = res.body.getReader();
+          while (!controller.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done || !value) break;
+
+            const combined =
+              leftover.length > 0 ? new Uint8Array(leftover.length + value.length) : value;
+            if (leftover.length > 0) {
+              combined.set(leftover, 0);
+              combined.set(value, leftover.length);
             }
-          }
 
-          if (ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
-          }
+            const usableBytes = combined.length - (combined.length % frameBytes);
+            if (usableBytes <= 0) {
+              leftover = combined.slice();
+              continue;
+            }
+            leftover = usableBytes < combined.length ? combined.slice(usableBytes) : new Uint8Array(0);
 
-          const src = ctx.createBufferSource();
-          src.buffer = audioBuf;
-          src.connect(gainNode);
+            const totalFrames = usableBytes / frameBytes;
+            const view = new DataView(combined.buffer, combined.byteOffset, usableBytes);
+            const audioBuf = ctx.createBuffer(channels, totalFrames, sampleRate);
 
-          const now = ctx.currentTime;
-          // Tight sync clamp: jump to live edge if lag exceeds 0.18s or underflows
-          if (nextStartTime < now + 0.015 || nextStartTime - now > 0.18) {
-            nextStartTime = now + 0.035;
+            for (let ch = 0; ch < channels; ch++) {
+              const channelData = audioBuf.getChannelData(ch);
+              for (let i = 0; i < totalFrames; i++) {
+                channelData[i] = view.getInt16(i * frameBytes + ch * 2, true) / 32768;
+              }
+            }
+
+            // Soft 4ms fade-in after underrun/jump to prevent audible clicks or pops
+            if (needsFadeIn) {
+              const fadeSamples = Math.min(totalFrames, Math.floor(sampleRate * 0.004));
+              for (let ch = 0; ch < channels; ch++) {
+                const channelData = audioBuf.getChannelData(ch);
+                for (let i = 0; i < fadeSamples; i++) {
+                  channelData[i] *= i / fadeSamples;
+                }
+              }
+              needsFadeIn = false;
+            }
+
+            if (ctx.state === 'suspended') {
+              ctx.resume().catch(() => {});
+            }
+
+            const src = ctx.createBufferSource();
+            src.buffer = audioBuf;
+            src.connect(gainNode);
+
+            const now = ctx.currentTime;
+            const isLow = audioBufferModeRef.current === 'low';
+            const prebuffer = isLow ? 0.05 : 0.1;
+            const maxDrift = isLow ? 0.24 : 0.42;
+            const minLead = 0.012;
+
+            if (nextStartTime < now + minLead || nextStartTime - now > maxDrift) {
+              nextStartTime = now + prebuffer;
+              needsFadeIn = true;
+            }
+            src.start(nextStartTime);
+            nextStartTime += audioBuf.duration;
           }
-          src.start(nextStartTime);
-          nextStartTime += audioBuf.duration;
+        } catch {
+          if (controller.signal.aborted) break;
         }
-      } catch {
-        // stream aborted or disconnected
+        attempt++;
+        needsFadeIn = true;
+        if (!controller.signal.aborted) {
+          await new Promise((r) => window.setTimeout(r, 250));
+        }
       }
-    })();
+    };
+
+    runStream();
 
     return () => {
       controller.abort();
@@ -1041,7 +1143,7 @@ export default function App() {
       ctx.close().catch(() => {});
       if (audioCtxRef.current === ctx) audioCtxRef.current = null;
     };
-  }, [receiveMode, audioStreamUrl, audioMeta.sampleRate, audioMeta.channels, stopPcmAudio]);
+  }, [receiveMode, audioStreamUrl, stopPcmAudio]);
 
   const startDirectPcCast = async (
     baseUrl: string,
@@ -1075,12 +1177,13 @@ export default function App() {
     }
 
     const useHd = pcFpsMode === 'hd1080';
-    const captureWidth = useHd ? 1920 : 1280;
-    const captureHeight = useHd ? 1080 : 720;
-    const targetFps = useHd ? 30 : 60;
-    const maxEdge = useHd ? 1920 : 1280;
-    const jpegQuality = useHd ? 0.84 : isUsbTarget ? 0.72 : 0.76;
-    const frameGapMs = isUsbTarget ? (useHd ? 6 : 0) : useHd ? 16 : 12;
+    const useSaver = pcFpsMode === 'saver';
+    const captureWidth = useHd ? 1920 : useSaver ? 854 : 1280;
+    const captureHeight = useHd ? 1080 : useSaver ? 480 : 720;
+    const targetFps = useHd ? 30 : useSaver ? 30 : 60;
+    const maxEdge = useHd ? 1920 : useSaver ? 854 : 1280;
+    const jpegQuality = useHd ? 0.82 : useSaver ? 0.62 : isUsbTarget ? 0.72 : 0.74;
+    const targetIntervalMs = useHd ? 33 : useSaver ? 33 : isUsbTarget ? 16 : 22;
 
     let ctrlUrl = '';
     if (pcTouchControl && window.AirCastDesktop?.getControlUrl) {
@@ -1121,6 +1224,7 @@ export default function App() {
       setTargetName(label);
       setCastState('casting');
       setShowUsbPanel(false);
+      setShowCastPanel(false);
       showToast(t.castPcStarted(label), 'success');
 
       const vTrack = stream.getVideoTracks()[0];
@@ -1133,6 +1237,7 @@ export default function App() {
       directCastVideoRef.current = video;
       await video.play();
 
+      // Smooth non-dropping FIFO audio sender (eliminates choppy audio cutouts!)
       const audioTracks = stream.getAudioTracks();
       if (audioTracks.length > 0) {
         try {
@@ -1141,43 +1246,80 @@ export default function App() {
             (window as unknown as { webkitAudioContext?: typeof AudioContext })
               .webkitAudioContext;
           if (AudioContextCtor) {
-            const ctx = new AudioContextCtor();
+            const ctx = new AudioContextCtor({ latencyHint: 'interactive' });
             directCastAudioCtxRef.current = ctx;
             const src = ctx.createMediaStreamSource(new MediaStream(audioTracks));
-            const proc = ctx.createScriptProcessor(4096, 1, 1);
+            const outChannels = Math.min(2, audioTracks[0].getSettings?.().channelCount || 2);
+            const proc = ctx.createScriptProcessor(2048, outChannels, outChannels);
             directCastProcessorRef.current = proc;
-            const sr = ctx.sampleRate || 44100;
+            const sr = ctx.sampleRate || 48000;
             const audioUrl = `${cleanBase}/api/mirror/audio?pin=${encodeURIComponent(
               pin
-            )}&sr=${sr}&ch=1`;
-            let audioBusy = false;
-            proc.onaudioprocess = (ev) => {
-              if (!directCastActiveRef.current || audioBusy) return;
-              const f32 = ev.inputBuffer.getChannelData(0);
-              const pcm = new Int16Array(f32.length);
-              for (let i = 0; i < f32.length; i++) {
-                const s = Math.max(-1, Math.min(1, f32[i]));
-                pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-              }
-              audioBusy = true;
-              fetch(audioUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/octet-stream' },
-                body: pcm.buffer,
-              })
-                .then((r) => {
-                  if (r.status === 410) {
-                    stopDirectPcCast(false);
-                    setCastState('idle');
-                    setTargetName('');
-                    sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
-                    sendStreamRef.current = null;
+            )}&sr=${sr}&ch=${outChannels}`;
+            directCastAudioQueueRef.current = [];
+            let audioSending = false;
+
+            const drainAudioQueue = async () => {
+              if (audioSending) return;
+              audioSending = true;
+              try {
+                while (directCastActiveRef.current && directCastAudioQueueRef.current.length > 0) {
+                  const chunk = directCastAudioQueueRef.current.shift();
+                  if (!chunk) continue;
+                  try {
+                    const r = await fetch(audioUrl, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/octet-stream' },
+                      body: chunk,
+                    });
+                    if (r.status === 410) {
+                      stopDirectPcCast(false);
+                      setCastState('idle');
+                      setTargetName('');
+                      sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+                      sendStreamRef.current = null;
+                      return;
+                    }
+                  } catch {
+                    // keep draining smoothly across transient Wi-Fi glitches
                   }
-                })
-                .catch(() => {})
-                .finally(() => {
-                  audioBusy = false;
-                });
+                }
+              } finally {
+                audioSending = false;
+              }
+            };
+
+            proc.onaudioprocess = (ev) => {
+              if (!directCastActiveRef.current) return;
+              const frames = ev.inputBuffer.length;
+              const pcm = new Int16Array(frames * outChannels);
+              if (outChannels === 2 && ev.inputBuffer.numberOfChannels >= 2) {
+                const l = ev.inputBuffer.getChannelData(0);
+                const r = ev.inputBuffer.getChannelData(1);
+                for (let i = 0; i < frames; i++) {
+                  const sl = Math.max(-1, Math.min(1, l[i]));
+                  const srS = Math.max(-1, Math.min(1, r[i]));
+                  pcm[i * 2] = sl < 0 ? sl * 0x8000 : sl * 0x7fff;
+                  pcm[i * 2 + 1] = srS < 0 ? srS * 0x8000 : srS * 0x7fff;
+                }
+              } else {
+                const m = ev.inputBuffer.getChannelData(0);
+                for (let i = 0; i < frames; i++) {
+                  const s = Math.max(-1, Math.min(1, m[i]));
+                  if (outChannels === 2) {
+                    const v = s < 0 ? s * 0x8000 : s * 0x7fff;
+                    pcm[i * 2] = v;
+                    pcm[i * 2 + 1] = v;
+                  } else {
+                    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+                  }
+                }
+              }
+              const q = directCastAudioQueueRef.current;
+              // Cap queue at ~10 chunks (~450ms) so audio never lags behind video
+              if (q.length >= 10) q.shift();
+              q.push(pcm.buffer);
+              void drainAudioQueue();
             };
             src.connect(proc);
             proc.connect(ctx.destination);
@@ -1187,35 +1329,32 @@ export default function App() {
         }
       }
 
+      // Pipelined video capture: encode next frame while previous JPEG uploads (doubles smoothness!)
       const canvas = document.createElement('canvas');
       const ctx2d = canvas.getContext('2d', { alpha: false });
+      if (ctx2d) {
+        try {
+          ctx2d.imageSmoothingQuality = 'low';
+        } catch {
+          // ignore on older browsers
+        }
+      }
       const ctrlParam = ctrlUrl ? `&ctrl=${encodeURIComponent(ctrlUrl)}` : '';
       const frameUrl = `${cleanBase}/api/mirror/frame?pin=${encodeURIComponent(
         pin
       )}&name=${encodeURIComponent(deviceName)}${ctrlParam}`;
       let failures = 0;
+      let encoding = false;
+      let uploading = false;
+      let pendingBlob: Blob | null = null;
 
-      const sendNextFrame = () => {
-        if (!directCastActiveRef.current) return;
-        if (!video.videoWidth || !video.videoHeight || !ctx2d) {
-          directCastTimerRef.current = window.setTimeout(sendNextFrame, 30);
-          return;
-        }
-        const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
-        const w = Math.max(2, Math.round(video.videoWidth * scale));
-        const h = Math.max(2, Math.round(video.videoHeight * scale));
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-        ctx2d.drawImage(video, 0, 0, w, h);
-        canvas.toBlob(
-          async (blob) => {
-            if (!directCastActiveRef.current) return;
-            if (!blob) {
-              directCastTimerRef.current = window.setTimeout(sendNextFrame, 16);
-              return;
-            }
+      const pumpUpload = async () => {
+        if (uploading || !directCastActiveRef.current) return;
+        uploading = true;
+        try {
+          while (directCastActiveRef.current && pendingBlob) {
+            const blob = pendingBlob;
+            pendingBlob = null;
             try {
               const res = await fetch(frameUrl, {
                 method: 'POST',
@@ -1230,17 +1369,49 @@ export default function App() {
             } catch {
               failures++;
             }
-            if (failures >= 15) {
+            if (failures >= 20) {
               stopCasting();
               return;
             }
-            directCastTimerRef.current = window.setTimeout(sendNextFrame, frameGapMs);
+          }
+        } finally {
+          uploading = false;
+        }
+      };
+
+      const captureLoop = () => {
+        if (!directCastActiveRef.current) return;
+        const startedAt = performance.now();
+        if (!video.videoWidth || !video.videoHeight || !ctx2d || encoding) {
+          directCastTimerRef.current = window.setTimeout(captureLoop, 16);
+          return;
+        }
+        const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
+        const w = Math.max(2, Math.round(video.videoWidth * scale));
+        const h = Math.max(2, Math.round(video.videoHeight * scale));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        ctx2d.drawImage(video, 0, 0, w, h);
+        encoding = true;
+        canvas.toBlob(
+          (blob) => {
+            encoding = false;
+            if (!directCastActiveRef.current) return;
+            if (blob) {
+              pendingBlob = blob;
+              void pumpUpload();
+            }
+            const elapsed = performance.now() - startedAt;
+            const wait = Math.max(4, Math.round(targetIntervalMs - elapsed));
+            directCastTimerRef.current = window.setTimeout(captureLoop, wait);
           },
           'image/jpeg',
           jpegQuality
         );
       };
-      sendNextFrame();
+      captureLoop();
     } catch {
       stopCasting();
     }
@@ -1346,16 +1517,19 @@ export default function App() {
 
     // Inside Android APK -> real native MediaProjection HD video + internal audio directly to peer's LAN server!
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
+      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
       const started = window.AndroidTVBridge.startNativeScreenCast(
         peerBase,
         peer.pin,
         deviceName,
-        'hd'
+        preset
       );
       if (!started) {
         setCastState('idle');
         setTargetName('');
         showToast(t.unsupportedCast, 'warning');
+      } else {
+        setShowCastPanel(false);
       }
       return;
     }
@@ -1478,9 +1652,63 @@ export default function App() {
     showToast(t.pcGuideToast, 'info');
   };
 
+  const handleRefreshPeers = async () => {
+    setIsRefreshingPeers(true);
+    try {
+      if (window.AirCastDesktop?.scanUsb) {
+        const status = await window.AirCastDesktop.scanUsb();
+        const peers = Array.isArray(status?.peers) ? status.peers : [];
+        if (peers.length > 0) {
+          setUdpPeers(
+            peers.map((p) => ({
+              id: p.id,
+              name: p.name,
+              deviceType: p.deviceType || 'phone',
+              ip: p.ip,
+              port: p.port,
+              pin: p.pin,
+              serverUrl: p.serverUrl,
+              source: 'udp' as const,
+              usb: Boolean(p.usb),
+            }))
+          );
+        }
+      } else if (window.AndroidTVBridge?.getDiscoveredPeersJson) {
+        const raw = window.AndroidTVBridge.getDiscoveredPeersJson() || '[]';
+        const parsed = JSON.parse(raw) as Array<{
+          id: string;
+          name: string;
+          deviceType: string;
+          ip: string;
+          port: number;
+          pin: string;
+          serverUrl: string;
+        }>;
+        if (Array.isArray(parsed)) {
+          setUdpPeers(
+            parsed.map((p) => ({
+              id: p.id,
+              name: p.name,
+              deviceType: p.deviceType || 'tv',
+              ip: p.ip,
+              port: p.port,
+              pin: p.pin,
+              serverUrl: p.serverUrl,
+              source: 'udp' as const,
+            }))
+          );
+        }
+      }
+    } catch {
+      // ignore refresh error
+    } finally {
+      window.setTimeout(() => setIsRefreshingPeers(false), 450);
+    }
+  };
+
   const handleCastPcToPhone = async () => {
-    if (!supportsDisplayMedia) {
-      showToast(t.unsupportedCast, 'warning');
+    if (!canNativeCast && !supportsDisplayMedia) {
+      showToast(t.httpBlockedCast, 'warning');
       return;
     }
 
@@ -1518,7 +1746,7 @@ export default function App() {
         };
         const room = data.rooms?.find((r) => r.pin && r.pin !== selfPin) || data.rooms?.[0];
         if (room?.pin) {
-          target = { base, pin: room.pin, name: room.name || 'Phone' };
+          target = { base, pin: room.pin, name: room.name || 'Device' };
           break;
         }
       } catch {
@@ -1531,7 +1759,36 @@ export default function App() {
       return;
     }
 
-    await startDirectPcCast(target.base, target.pin, target.name);
+    try {
+      localStorage.setItem('aircast_last_addr', target.base);
+    } catch {
+      // ignore
+    }
+
+    if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
+      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
+      const started = window.AndroidTVBridge.startNativeScreenCast(
+        target.base,
+        target.pin,
+        deviceName,
+        preset
+      );
+      if (started) {
+        setTargetName(target.name);
+        setCastState('connecting');
+        setShowCastPanel(false);
+      } else {
+        showToast(t.unsupportedCast, 'warning');
+      }
+      return;
+    }
+
+    await startDirectPcCast(
+      target.base,
+      target.pin,
+      target.name,
+      target.base.includes('127.0.0.1:3001')
+    );
   };
 
   const handleDetectOrConnectUsb = async () => {
@@ -1741,9 +1998,13 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      const inInput = targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT';
       if (e.key === 'Escape') {
         if (document.fullscreenElement) {
           document.exitFullscreen?.().catch(() => {});
+        } else if (showCastPanel) {
+          setShowCastPanel(false);
         } else if (showUsbPanel) {
           setShowUsbPanel(false);
         } else if (showHelp) {
@@ -1751,7 +2012,10 @@ export default function App() {
         } else if (receiveMode !== 'idle') {
           stopReceiving();
         }
-      } else if (receiveMode !== 'idle') {
+      } else if (!inInput && (e.key === 'c' || e.key === 'C')) {
+        e.preventDefault();
+        setShowCastPanel((prev) => !prev);
+      } else if (receiveMode !== 'idle' && !inInput) {
         if (e.key === 'h' || e.key === 'H' || e.key === 'ContextMenu') {
           e.preventDefault();
           setShowToolbar((prev) => {
@@ -1782,7 +2046,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showHelp, showUsbPanel, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
+  }, [showHelp, showUsbPanel, showCastPanel, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
 
   useEffect(() => {
     return () => {
@@ -2079,6 +2343,16 @@ export default function App() {
               </button>
 
               <button
+                type="button"
+                onClick={() => setShowCastPanel(true)}
+                aria-label={t.connectCastBtn}
+                title={t.connectCastBtn}
+                className="ac-tool-btn"
+              >
+                <Cast className="ac-icon-sm ac-icon-sky" />
+              </button>
+
+              <button
                 ref={hideBtnRef}
                 type="button"
                 onClick={hideToolbar}
@@ -2172,6 +2446,18 @@ export default function App() {
               {t.help}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              void handleRefreshPeers();
+              setShowCastPanel(true);
+            }}
+            className="ac-cast-btn"
+          >
+            <Cast className="ac-icon-sm" />
+            <span className="ac-btn-text-gap">{t.connectCastBtn}</span>
+          </button>
 
           <div className="ac-quick-row">
             <button
@@ -2342,7 +2628,7 @@ export default function App() {
                     </div>
                     {pcDisplays.length > 1 && (
                       <div className="ac-sd-row">
-                        <div style={{ width: '100%' }}>
+                        <div className="ac-full-w">
                           <label htmlFor="pc-display-select" className="ac-field-label">
                             {t.selectMonitor}
                           </label>
@@ -2454,6 +2740,198 @@ export default function App() {
                   {downloadingUsbZip ? '...' : t.usbDownloadLauncher}
                 </span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Connect / Cast Panel (Phone, Tablet & Computer) */}
+      {showCastPanel && (
+        <div
+          className="ac-help-backdrop"
+          onClick={() => setShowCastPanel(false)}
+        >
+          <div
+            className="ac-help-card ac-help-card-scroll"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="ac-help-header">
+              <h2 className="ac-help-title">{t.connectCastTitle}</h2>
+              <button
+                type="button"
+                onClick={() => setShowCastPanel(false)}
+                aria-label={t.close}
+                className="ac-close-btn"
+              >
+                <X className="ac-icon-sm" />
+              </button>
+            </div>
+
+            <div className="ac-section-head">
+              <span className="ac-field-label">{t.nearbyDevices}</span>
+              <button
+                type="button"
+                onClick={handleRefreshPeers}
+                className="ac-mini-btn"
+              >
+                <RefreshCw className={`ac-icon-sm ${isRefreshingPeers ? 'ac-spin-sm' : ''}`} />
+                <span className="ac-tool-mode-text">{t.refreshDevices}</span>
+              </button>
+            </div>
+
+            {devices.length > 0 ? (
+              <div className="ac-device-list">
+                {devices.map((peer) => {
+                  const Icon = getDeviceIcon(peer.deviceType);
+                  const selected = targetName === peer.name && castState !== 'idle';
+                  return (
+                    <button
+                      key={`cast-${peer.id}`}
+                      type="button"
+                      onClick={() => handleSelectDevice(peer)}
+                      className={`ac-device-btn ${selected ? 'ac-device-btn-active' : ''}`}
+                    >
+                      <span className="ac-device-left">
+                        <Icon className="ac-icon-md ac-icon-sky" />
+                        <span className="ac-device-name">{peer.name}</span>
+                        {peer.usb && <span className="ac-cast-badge">{t.usbBadge}</span>}
+                      </span>
+                      <span className="ac-device-kind">
+                        {getDeviceKindLabel(
+                          peer.deviceType === 'tv' ||
+                            peer.deviceType === 'tablet' ||
+                            peer.deviceType === 'phone'
+                            ? peer.deviceType
+                            : 'computer',
+                          lang
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="ac-cast-empty">{t.noDevicesYet}</div>
+            )}
+
+            <div className="ac-sd-section">
+              <span className="ac-field-label">{t.qualityLabel}</span>
+              <div className="ac-sd-row">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPcFpsMode('fast60');
+                    try { localStorage.setItem('aircast_pc_fps', 'fast60'); } catch {}
+                  }}
+                  className={`ac-sd-chip ${pcFpsMode === 'fast60' ? 'ac-sd-chip-on' : ''}`}
+                >
+                  {t.fpsFast}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPcFpsMode('hd1080');
+                    try { localStorage.setItem('aircast_pc_fps', 'hd1080'); } catch {}
+                  }}
+                  className={`ac-sd-chip ${pcFpsMode === 'hd1080' ? 'ac-sd-chip-on' : ''}`}
+                >
+                  {t.fpsHd}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPcFpsMode('saver');
+                    try { localStorage.setItem('aircast_pc_fps', 'saver'); } catch {}
+                  }}
+                  className={`ac-sd-chip ${pcFpsMode === 'saver' ? 'ac-sd-chip-on' : ''}`}
+                >
+                  {t.fpsEco}
+                </button>
+              </div>
+              <div className="ac-sd-row">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAudioBufferMode('smooth');
+                    try { localStorage.setItem('aircast_audio_buf', 'smooth'); } catch {}
+                  }}
+                  className={`ac-sd-chip ${audioBufferMode === 'smooth' ? 'ac-sd-chip-on' : ''}`}
+                >
+                  {t.audioSmooth}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAudioBufferMode('low');
+                    try { localStorage.setItem('aircast_audio_buf', 'low'); } catch {}
+                  }}
+                  className={`ac-sd-chip ${audioBufferMode === 'low' ? 'ac-sd-chip-on' : ''}`}
+                >
+                  {t.audioLowLatency}
+                </button>
+              </div>
+            </div>
+
+            <div className="ac-pc-cast-box">
+              <label htmlFor="cast-target-ip" className="ac-field-label">
+                {t.connectByIp}
+              </label>
+              <input
+                id="cast-target-ip"
+                type="text"
+                value={targetPhoneIp}
+                placeholder="192.168.42.129:3000"
+                onChange={(e) => setTargetPhoneIp(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleCastPcToPhone();
+                }}
+                className="ac-input ac-input-full"
+              />
+              <button
+                type="button"
+                onClick={handleCastPcToPhone}
+                className="ac-save-btn ac-primary-btn-full"
+              >
+                <Cast className="ac-icon-sm" />
+                <span className="ac-btn-text-gap">{t.connectNow}</span>
+              </button>
+            </div>
+
+            <div className="ac-quick-row-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCastPanel(false);
+                  setShowUsbPanel(true);
+                }}
+                className="ac-quick-btn"
+              >
+                <Usb className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-tool-mode-text">{t.usbBadge}</span>
+              </button>
+              {typeof window !== 'undefined' && window.AndroidTVBridge?.openSystemCastSettings && (
+                <button
+                  type="button"
+                  onClick={() => window.AndroidTVBridge?.openSystemCastSettings?.()}
+                  className="ac-quick-btn"
+                >
+                  <ExternalLink className="ac-icon-sm ac-icon-sky" />
+                  <span className="ac-tool-mode-text">{t.systemCastShort}</span>
+                </button>
+              )}
+              {isCasting && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopCasting();
+                    setShowCastPanel(false);
+                  }}
+                  className="ac-tool-danger"
+                >
+                  <Power className="ac-icon-sm" />
+                  <span className="ac-tool-mode-text">{t.stop}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

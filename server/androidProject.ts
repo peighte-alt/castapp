@@ -1055,7 +1055,7 @@ class LocalLanServer(
         @Volatile var audioActive: Boolean = false
         @Volatile var audioSampleRate: Int = 44100
         @Volatile var audioChannels: Int = 2
-        @Volatile var latestAudio: ByteArray? = null
+        val audioQueue: java.util.ArrayDeque<Pair<Long, ByteArray>> = java.util.ArrayDeque(32)
     }
 
     private val running = AtomicBoolean(false)
@@ -1193,7 +1193,9 @@ class LocalLanServer(
                     break
                 }
 
-                val wantKeepAlive = headers["connection"]?.lowercase(Locale.US) == "keep-alive"
+                val connHdr = headers["connection"]?.lowercase(Locale.US)
+                val httpVer = requestLine.getOrNull(2).orEmpty()
+                val wantKeepAlive = connHdr != "close" && (httpVer == "HTTP/1.1" || connHdr == "keep-alive")
 
                 if (rawPath == "/api/mirror/frame" && method == "POST") {
                     val ok = handleMirrorFrameUpload(
@@ -1947,8 +1949,12 @@ class LocalLanServer(
             channel.audioActive = true
             channel.audioSampleRate = validSr
             channel.audioChannels = ch
-            channel.latestAudio = pcmBytes
-            channel.audioSeq = channel.audioSeq + 1L
+            val nextSeq = channel.audioSeq + 1L
+            channel.audioSeq = nextSeq
+            while (channel.audioQueue.size >= 32) {
+                channel.audioQueue.removeFirst()
+            }
+            channel.audioQueue.addLast(Pair(nextSeq, pcmBytes))
             channel.audioLock.notifyAll()
         }
 
@@ -2044,11 +2050,19 @@ class LocalLanServer(
             output.write(header.toByteArray(Charsets.ISO_8859_1))
             output.flush()
 
-            var lastSeq = channel.audioSeq
+            var lastSeq: Long
+            synchronized(channel.audioLock) {
+                lastSeq = if (channel.audioQueue.size > 4) {
+                    channel.audioQueue.elementAt(channel.audioQueue.size - 4).first - 1L
+                } else {
+                    channel.audioSeq - channel.audioQueue.size
+                }
+            }
+            val pending = ArrayList<ByteArray>(8)
             while (running.get()) {
-                var chunk: ByteArray? = null
+                pending.clear()
                 synchronized(channel.audioLock) {
-                    if (channel.audioSeq == lastSeq) {
+                    if (channel.audioSeq <= lastSeq && !channel.stopped) {
                         try {
                             channel.audioLock.wait(2000L)
                         } catch (_: InterruptedException) {
@@ -2058,17 +2072,22 @@ class LocalLanServer(
                     if (channel.stopped) {
                         return
                     }
-                    if (!channel.active && !channel.audioActive && lastSeq != channel.audioSeq) {
+                    if (!channel.active && !channel.audioActive && channel.audioSeq <= lastSeq) {
                         return
                     }
-                    if (channel.audioSeq != lastSeq) {
-                        lastSeq = channel.audioSeq
-                        chunk = channel.latestAudio
+                    for (entry in channel.audioQueue) {
+                        if (entry.first > lastSeq) {
+                            pending.add(entry.second)
+                            lastSeq = entry.first
+                        }
                     }
                 }
-                val bytes = chunk
-                if (bytes != null && bytes.isNotEmpty()) {
-                    output.write(bytes)
+                if (pending.isNotEmpty()) {
+                    for (bytes in pending) {
+                        if (bytes.isNotEmpty()) {
+                            output.write(bytes)
+                        }
+                    }
                     output.flush()
                 }
             }
@@ -2095,7 +2114,7 @@ class LocalLanServer(
                 synchronized(channel.audioLock) {
                     channel.audioActive = false
                     channel.stopped = true
-                    channel.latestAudio = null
+                    channel.audioQueue.clear()
                     channel.audioLock.notifyAll()
                 }
             }
@@ -2279,10 +2298,10 @@ class ScreenCaptureService : Service() {
             val s = Socket()
             s.tcpNoDelay = true
             try {
-                s.sendBufferSize = 256 * 1024
+                s.sendBufferSize = 512 * 1024
             } catch (_: Throwable) {
             }
-            s.soTimeout = 3000
+            s.soTimeout = 4000
             s.connect(InetSocketAddress(host, port), 2500)
             socket = s
             input = BufferedInputStream(s.getInputStream(), 8 * 1024)
@@ -2512,20 +2531,20 @@ class ScreenCaptureService : Service() {
     private fun configureQuality(preset: String) {
         when (preset) {
             "fast" -> {
-                maxEdgePx = 1080
-                jpegQuality = 75
-                minFrameIntervalMs = 28L
+                maxEdgePx = 1280
+                jpegQuality = 74
+                minFrameIntervalMs = 16L
             }
             "saver" -> {
-                maxEdgePx = 720
+                maxEdgePx = 854
                 jpegQuality = 62
-                minFrameIntervalMs = 40L
+                minFrameIntervalMs = 33L
             }
             else -> {
-                // Default "hd": sharp 1280px edge, high quality JPEG, smooth ~35-40fps
+                // Default "hd": sharp 1280px edge, crisp JPEG, smooth ~45fps
                 maxEdgePx = 1280
                 jpegQuality = 82
-                minFrameIntervalMs = 25L
+                minFrameIntervalMs = 22L
             }
         }
     }
@@ -2694,7 +2713,7 @@ class ScreenCaptureService : Service() {
                     .setChannelMask(channelMask)
                     .build()
 
-                val bufSize = max(minBuf * 2, AUDIO_SAMPLE_RATE * channels * 2 / 10)
+                val bufSize = max(minBuf * 4, AUDIO_SAMPLE_RATE * channels * 2 / 4)
                 recorder = AudioRecord.Builder()
                     .setAudioPlaybackCaptureConfig(captureConfig)
                     .setAudioFormat(audioFormat)
@@ -2713,8 +2732,8 @@ class ScreenCaptureService : Service() {
                 val audioEndpoint = "\$targetServerUrl/api/mirror/audio?pin=\$encPin&sr=\$AUDIO_SAMPLE_RATE&ch=\$channels"
                 poster = FastHttpPoster(audioEndpoint, "application/octet-stream")
 
-                // ~35-45ms chunk size for smooth, low-latency synchronized audio
-                val chunkBytes = if (channels == 2) 6144 else 3072
+                // ~23-30ms chunk size for smooth, low-latency synchronized audio without cutouts
+                val chunkBytes = if (channels == 2) 4096 else 2048
                 val pcmBuf = ByteArray(chunkBytes)
 
                 while (running.get()) {

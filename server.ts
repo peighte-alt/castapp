@@ -282,7 +282,13 @@ app.post(
       });
     }
 
+    req.socket?.setNoDelay?.(true);
     for (const clientRes of Array.from(channel.listeners)) {
+      if (clientRes.destroyed || clientRes.writableEnded) {
+        channel.listeners.delete(clientRes);
+        continue;
+      }
+      if (clientRes.writableNeedDrain) continue;
       try {
         writeMjpegFrame(clientRes, frame);
       } catch {
@@ -335,7 +341,12 @@ app.post(
       });
     }
 
+    req.socket?.setNoDelay?.(true);
     for (const clientRes of Array.from(channel.audioListeners)) {
+      if (clientRes.destroyed || clientRes.writableEnded) {
+        channel.audioListeners.delete(clientRes);
+        continue;
+      }
       try {
         clientRes.write(chunk);
       } catch {
@@ -361,6 +372,7 @@ app.get('/api/mirror/stream', (req, res) => {
     Connection: 'keep-alive',
     'Access-Control-Allow-Origin': '*',
   });
+  res.flushHeaders?.();
   channel.listeners.add(res);
   if (channel.latestFrame) {
     try {
@@ -439,6 +451,8 @@ app.post('/api/mirror/stop', (req, res) => {
 });
 
 const server = http.createServer(app);
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 
 // WebSocket signaling server for real-time local LAN WebRTC pairing
 const wss = new WebSocketServer({

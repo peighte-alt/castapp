@@ -605,17 +605,26 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
             channels: ch.channels,
           });
         }
+        if (req.socket && req.socket.setNoDelay) req.socket.setNoDelay(true);
         const head = Buffer.from(
           `--aircastframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${buf.length}\r\n\r\n`,
           'utf8'
         );
         const tail = Buffer.from('\r\n', 'utf8');
         for (const r of ch.frameClients) {
+          if (r.destroyed || r.writableEnded) {
+            ch.frameClients.delete(r);
+            continue;
+          }
+          // Skip stale frame if receiver socket is backpressured so video stays live & smooth
+          if (r.writableNeedDrain) continue;
           try {
             r.write(head);
             r.write(buf);
             r.write(tail);
-          } catch {}
+          } catch {
+            ch.frameClients.delete(r);
+          }
         }
         sendJson(res, 200, { ok: true });
       } catch {
@@ -659,8 +668,13 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
             channels,
           });
         }
+        if (req.socket && req.socket.setNoDelay) req.socket.setNoDelay(true);
         for (const r of ch.audioClients) {
-          try { r.write(buf); } catch {}
+          if (r.destroyed || r.writableEnded) {
+            ch.audioClients.delete(r);
+            continue;
+          }
+          try { r.write(buf); } catch { ch.audioClients.delete(r); }
         }
         sendJson(res, 200, { ok: true });
       } catch {
@@ -676,12 +690,15 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         return;
       }
       const ch = getCh(pin);
+      if (req.socket && req.socket.setNoDelay) req.socket.setNoDelay(true);
       res.writeHead(200, {
         'Content-Type': 'multipart/x-mixed-replace; boundary=aircastframe',
-        'Cache-Control': 'no-cache, no-store',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Pragma': 'no-cache',
         'Connection': 'keep-alive',
         ...CORS_HEADERS,
       });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
       ch.frameClients.add(res);
       if (ch.latestFrame) {
         const b = ch.latestFrame;
@@ -702,14 +719,18 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         return;
       }
       const ch = getCh(pin);
+      if (req.socket && req.socket.setNoDelay) req.socket.setNoDelay(true);
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
-        'Cache-Control': 'no-cache, no-store',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Pragma': 'no-cache',
         'Connection': 'keep-alive',
         ...CORS_HEADERS,
         'X-Audio-Sample-Rate': String(ch.sampleRate),
         'X-Audio-Channels': String(ch.channels),
+        'Access-Control-Expose-Headers': 'X-Audio-Sample-Rate, X-Audio-Channels',
       });
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
       ch.audioClients.add(res);
       req.on('close', () => {
         ch.audioClients.delete(res);
@@ -758,6 +779,8 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
       res.end('Not found');
     }
   });
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
 
   // Minimal RFC 6455 WebSocket server on /ws
   server.on('upgrade', (req, sock) => {

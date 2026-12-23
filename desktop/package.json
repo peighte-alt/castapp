@@ -1,7 +1,7 @@
 {
   "name": "aircast-pc",
   "productName": "AirCast PC",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "AirCast TV Offline - SuperDisplay-style USB & Wi-Fi Screen Mirroring + Touch Control",
   "main": "main.js",
   "scripts": {
