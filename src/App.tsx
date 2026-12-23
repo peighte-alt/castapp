@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Cast,
   Check,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -14,7 +14,7 @@ import {
   MonitorDown,
   MousePointer2,
   Power,
-  RefreshCw,
+  Radio,
   Scaling,
   Smartphone,
   Tablet,
@@ -118,20 +118,19 @@ const COPY = {
     selectMonitor: 'អេក្រង់កុំព្យូទ័រ (Monitor)',
     touchModeOn: 'បើកបញ្ជា Touch/Mouse លើកុំព្យូទ័រ',
     touchModeOff: 'បិទបញ្ជា Touch/Mouse',
-    usbBadge: 'USB',
-    connectCastBtn: 'ភ្ជាប់ / បញ្ចាំង (Connect / Cast)',
-    connectCastTitle: 'ភ្ជាប់ & បញ្ចាំងអេក្រង់',
-    nearbyDevices: 'ឧបករណ៍នៅជិត',
-    refreshDevices: 'ស្វែងរកឡើងវិញ',
-    noDevicesYet: 'មិនទាន់រកឃើញឧបករណ៍ — ដោត USB ឬវាយ IP ខាងក្រោម',
-    connectByIp: 'ភ្ជាប់តាម IP (ទូរសព្ទ / Tablet / កុំព្យូទ័រ)',
-    connectNow: 'ភ្ជាប់ / បញ្ចាំងឥឡូវ',
-    qualityLabel: 'គុណភាពវីដេអូ',
-    fpsEco: 'សន្សំ (Eco)',
+    receiveModeBtn: 'ចាំទទួលការបញ្ចាំង',
+    receiveModeTitle: 'ចាំទទួលការបញ្ចាំង',
+    waitingExternal: 'កំពុងចាំទទួលពីឧបករណ៍ខាងក្រៅ...',
+    showToExternal: 'ឈ្មោះនេះនឹងបង្ហាញទៅឧបករណ៍ខាងក្រៅដែលប្រើ AirCast ឬបើកតំណខាងក្រោម។',
+    pairingPin: 'លេខកូដ PIN ផ្គូផ្គង',
+    localAddress: 'អាសយដ្ឋានបើកលើឧបករណ៍ខាងក្រៅ',
+    copyBtn: 'ចម្លង',
+    copiedMsg: 'បានចម្លងរួចរាល់',
     audioBufferLabel: 'សំឡេង & ភាពរលូន',
     audioSmooth: 'រលូន (គ្មានអាក់)',
     audioLowLatency: 'USB លឿន (Low Latency)',
-    systemCastShort: 'Cast ប្រព័ន្ធ',
+    receiveHint:
+      'ចំណាំ៖ ឈ្មោះនេះបង្ហាញស្វ័យប្រវត្តិលើឧបករណ៍ដែលប្រើ AirCast (Wi-Fi/Hotspot/USB)។ ម៉ឺនុយ Cast ប្រព័ន្ធដើម (Miracast/Chromecast/AirPlay) ត្រូវការពិធីការផ្តាច់មុខរបស់ប្រព័ន្ធ។',
   },
   en: {
     title: 'Wireless Projection',
@@ -211,20 +210,19 @@ const COPY = {
     selectMonitor: 'PC Monitor',
     touchModeOn: 'PC Touch/Mouse control ON',
     touchModeOff: 'PC Touch/Mouse control OFF',
-    usbBadge: 'USB',
-    connectCastBtn: 'Connect / Cast',
-    connectCastTitle: 'Connect / Cast Panel',
-    nearbyDevices: 'Nearby devices',
-    refreshDevices: 'Refresh',
-    noDevicesYet: 'No devices found yet — plug USB or enter an IP below',
-    connectByIp: 'Connect by IP (Phone / Tablet / PC)',
-    connectNow: 'Connect / Cast Now',
-    qualityLabel: 'Video quality',
-    fpsEco: 'Smooth Eco',
+    receiveModeBtn: 'Receive Mode',
+    receiveModeTitle: 'Waiting for External Cast',
+    waitingExternal: 'Waiting for external devices...',
+    showToExternal: 'This name is broadcast to external AirCast devices and shown at the local URL below.',
+    pairingPin: 'Pairing PIN',
+    localAddress: 'Local address for external devices',
+    copyBtn: 'Copy',
+    copiedMsg: 'Copied',
     audioBufferLabel: 'Audio buffering',
     audioSmooth: 'Smooth (No stutter)',
     audioLowLatency: 'USB Low-Latency',
-    systemCastShort: 'System Cast',
+    receiveHint:
+      'Note: This name appears automatically on external AirCast devices (Wi-Fi/Hotspot/USB). Built-in OS cast menus (Miracast/Chromecast/AirPlay) require proprietary system protocols.',
   },
 };
 
@@ -259,8 +257,8 @@ export default function App() {
   const [draftName, setDraftName] = useState(deviceName);
   const [showHelp, setShowHelp] = useState(false);
   const [showUsbPanel, setShowUsbPanel] = useState(false);
-  const [showCastPanel, setShowCastPanel] = useState(false);
-  const [isRefreshingPeers, setIsRefreshingPeers] = useState(false);
+  const [showReceivePanel, setShowReceivePanel] = useState(false);
+  const [copiedKey, setCopiedKey] = useState('');
   const [usbConnected, setUsbConnected] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -792,7 +790,7 @@ export default function App() {
       setReceiveFrom(senderLabel);
       setShowToolbar(true);
       setShowHelp(false);
-      setShowCastPanel(false);
+      setShowReceivePanel(false);
       return;
     }
 
@@ -1224,7 +1222,7 @@ export default function App() {
       setTargetName(label);
       setCastState('casting');
       setShowUsbPanel(false);
-      setShowCastPanel(false);
+      setShowReceivePanel(false);
       showToast(t.castPcStarted(label), 'success');
 
       const vTrack = stream.getVideoTracks()[0];
@@ -1529,7 +1527,7 @@ export default function App() {
         setTargetName('');
         showToast(t.unsupportedCast, 'warning');
       } else {
-        setShowCastPanel(false);
+        setShowReceivePanel(false);
       }
       return;
     }
@@ -1652,57 +1650,25 @@ export default function App() {
     showToast(t.pcGuideToast, 'info');
   };
 
-  const handleRefreshPeers = async () => {
-    setIsRefreshingPeers(true);
+  const handleCopyText = async (key: string, value: string) => {
     try {
-      if (window.AirCastDesktop?.scanUsb) {
-        const status = await window.AirCastDesktop.scanUsb();
-        const peers = Array.isArray(status?.peers) ? status.peers : [];
-        if (peers.length > 0) {
-          setUdpPeers(
-            peers.map((p) => ({
-              id: p.id,
-              name: p.name,
-              deviceType: p.deviceType || 'phone',
-              ip: p.ip,
-              port: p.port,
-              pin: p.pin,
-              serverUrl: p.serverUrl,
-              source: 'udp' as const,
-              usb: Boolean(p.usb),
-            }))
-          );
-        }
-      } else if (window.AndroidTVBridge?.getDiscoveredPeersJson) {
-        const raw = window.AndroidTVBridge.getDiscoveredPeersJson() || '[]';
-        const parsed = JSON.parse(raw) as Array<{
-          id: string;
-          name: string;
-          deviceType: string;
-          ip: string;
-          port: number;
-          pin: string;
-          serverUrl: string;
-        }>;
-        if (Array.isArray(parsed)) {
-          setUdpPeers(
-            parsed.map((p) => ({
-              id: p.id,
-              name: p.name,
-              deviceType: p.deviceType || 'tv',
-              ip: p.ip,
-              port: p.port,
-              pin: p.pin,
-              serverUrl: p.serverUrl,
-              source: 'udp' as const,
-            }))
-          );
-        }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = value;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
       }
+      setCopiedKey(key);
+      showToast(t.copiedMsg, 'success');
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 1800);
     } catch {
-      // ignore refresh error
-    } finally {
-      window.setTimeout(() => setIsRefreshingPeers(false), 450);
+      showToast(value, 'info');
     }
   };
 
@@ -1776,7 +1742,7 @@ export default function App() {
       if (started) {
         setTargetName(target.name);
         setCastState('connecting');
-        setShowCastPanel(false);
+        setShowReceivePanel(false);
       } else {
         showToast(t.unsupportedCast, 'warning');
       }
@@ -2003,8 +1969,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (document.fullscreenElement) {
           document.exitFullscreen?.().catch(() => {});
-        } else if (showCastPanel) {
-          setShowCastPanel(false);
+        } else if (showReceivePanel) {
+          setShowReceivePanel(false);
         } else if (showUsbPanel) {
           setShowUsbPanel(false);
         } else if (showHelp) {
@@ -2012,9 +1978,10 @@ export default function App() {
         } else if (receiveMode !== 'idle') {
           stopReceiving();
         }
-      } else if (!inInput && (e.key === 'c' || e.key === 'C')) {
+      } else if (!inInput && (e.key === 'r' || e.key === 'R')) {
         e.preventDefault();
-        setShowCastPanel((prev) => !prev);
+        setDraftName(deviceName);
+        setShowReceivePanel((prev) => !prev);
       } else if (receiveMode !== 'idle' && !inInput) {
         if (e.key === 'h' || e.key === 'H' || e.key === 'ContextMenu') {
           e.preventDefault();
@@ -2046,7 +2013,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showHelp, showUsbPanel, showCastPanel, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
+  }, [showHelp, showUsbPanel, showReceivePanel, deviceName, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
 
   useEffect(() => {
     return () => {
@@ -2344,12 +2311,15 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setShowCastPanel(true)}
-                aria-label={t.connectCastBtn}
-                title={t.connectCastBtn}
+                onClick={() => {
+                  setDraftName(deviceName);
+                  setShowReceivePanel(true);
+                }}
+                aria-label={t.receiveModeBtn}
+                title={t.receiveModeBtn}
                 className="ac-tool-btn"
               >
-                <Cast className="ac-icon-sm ac-icon-sky" />
+                <Radio className="ac-icon-sm ac-icon-emerald" />
               </button>
 
               <button
@@ -2450,13 +2420,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              void handleRefreshPeers();
-              setShowCastPanel(true);
+              setDraftName(deviceName);
+              setShowReceivePanel(true);
             }}
-            className="ac-cast-btn"
+            className="ac-receive-btn"
           >
-            <Cast className="ac-icon-sm" />
-            <span className="ac-btn-text-gap">{t.connectCastBtn}</span>
+            <span className="ac-dot-pulse" />
+            <span className="ac-btn-text-gap">{t.receiveModeBtn}</span>
+            <span className="ac-receive-btn-name">{deviceName}</span>
           </button>
 
           <div className="ac-quick-row">
@@ -2745,21 +2716,21 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Connect / Cast Panel (Phone, Tablet & Computer) */}
-      {showCastPanel && (
+      {/* Receive / Wait-for-Cast Mode Panel */}
+      {showReceivePanel && (
         <div
           className="ac-help-backdrop"
-          onClick={() => setShowCastPanel(false)}
+          onClick={() => setShowReceivePanel(false)}
         >
           <div
             className="ac-help-card ac-help-card-scroll"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="ac-help-header">
-              <h2 className="ac-help-title">{t.connectCastTitle}</h2>
+              <h2 className="ac-help-title">{t.receiveModeTitle}</h2>
               <button
                 type="button"
-                onClick={() => setShowCastPanel(false)}
+                onClick={() => setShowReceivePanel(false)}
                 aria-label={t.close}
                 className="ac-close-btn"
               >
@@ -2767,93 +2738,128 @@ export default function App() {
               </button>
             </div>
 
-            <div className="ac-section-head">
-              <span className="ac-field-label">{t.nearbyDevices}</span>
-              <button
-                type="button"
-                onClick={handleRefreshPeers}
-                className="ac-mini-btn"
-              >
-                <RefreshCw className={`ac-icon-sm ${isRefreshingPeers ? 'ac-spin-sm' : ''}`} />
-                <span className="ac-tool-mode-text">{t.refreshDevices}</span>
-              </button>
+            <div className="ac-receive-banner">
+              <div className="ac-receive-status">
+                <span className="ac-dot-pulse" />
+                <span className="ac-receive-status-text">{t.waitingExternal}</span>
+              </div>
+              <p className="ac-receive-device-name">{deviceName}</p>
+              <p className="ac-receive-caption">{t.showToExternal}</p>
             </div>
 
-            {devices.length > 0 ? (
-              <div className="ac-device-list">
-                {devices.map((peer) => {
-                  const Icon = getDeviceIcon(peer.deviceType);
-                  const selected = targetName === peer.name && castState !== 'idle';
-                  return (
-                    <button
-                      key={`cast-${peer.id}`}
-                      type="button"
-                      onClick={() => handleSelectDevice(peer)}
-                      className={`ac-device-btn ${selected ? 'ac-device-btn-active' : ''}`}
-                    >
-                      <span className="ac-device-left">
-                        <Icon className="ac-icon-md ac-icon-sky" />
-                        <span className="ac-device-name">{peer.name}</span>
-                        {peer.usb && <span className="ac-cast-badge">{t.usbBadge}</span>}
-                      </span>
-                      <span className="ac-device-kind">
-                        {getDeviceKindLabel(
-                          peer.deviceType === 'tv' ||
-                            peer.deviceType === 'tablet' ||
-                            peer.deviceType === 'phone'
-                            ? peer.deviceType
-                            : 'computer',
-                          lang
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
+            <div>
+              <label htmlFor="receive-device-name-input" className="ac-field-label">
+                {t.thisDevice}
+              </label>
+              <div className="ac-name-row">
+                <input
+                  id="receive-device-name-input"
+                  type="text"
+                  value={draftName}
+                  maxLength={40}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSaveName();
+                  }}
+                  className="ac-input"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveName}
+                  className="ac-save-btn"
+                >
+                  <Check className="ac-icon-sm" />
+                  <span className="ac-tool-mode-text">{t.save}</span>
+                </button>
               </div>
-            ) : (
-              <div className="ac-cast-empty">{t.noDevicesYet}</div>
-            )}
+            </div>
+
+            <div>
+              <span className="ac-field-label">{t.pairingPin}</span>
+              <div className="ac-copy-row">
+                <span className="ac-copy-value ac-copy-pin tabular-nums">{selfPin}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyText('pin', selfPin)}
+                  className="ac-copy-btn"
+                >
+                  {copiedKey === 'pin' ? (
+                    <Check className="ac-icon-sm ac-icon-emerald" />
+                  ) : (
+                    <Copy className="ac-icon-sm" />
+                  )}
+                  <span className="ac-tool-mode-text">
+                    {copiedKey === 'pin' ? t.copiedMsg : t.copyBtn}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {(() => {
+              const bridgeIp = window.AndroidTVBridge?.getLocalIpAddress?.() || '';
+              const bridgePort =
+                window.AndroidTVBridge?.getLocalServerPort?.() || networkInfo?.port || 3000;
+              const urls: string[] = [];
+              if (
+                networkInfo?.ips &&
+                networkInfo.ips.length > 0 &&
+                !window.location.hostname.includes('.run.app')
+              ) {
+                for (const ip of networkInfo.ips) {
+                  const u = `http://${ip}:${bridgePort}`;
+                  if (!urls.includes(u)) urls.push(u);
+                }
+              }
+              if (bridgeIp) {
+                const u = `http://${bridgeIp}:${bridgePort}`;
+                if (!urls.includes(u)) urls.unshift(u);
+              }
+              if (
+                urls.length === 0 &&
+                networkInfo?.primaryOrigin &&
+                !networkInfo.primaryOrigin.includes('.run.app')
+              ) {
+                urls.push(networkInfo.primaryOrigin);
+              }
+              if (urls.length === 0) return null;
+              return (
+                <div>
+                  <span className="ac-field-label">{t.localAddress}</span>
+                  {urls.map((url) => (
+                    <div key={url} className="ac-copy-row">
+                      <span className="ac-copy-value tabular-nums">{url}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyText(url, url)}
+                        className="ac-copy-btn"
+                      >
+                        {copiedKey === url ? (
+                          <Check className="ac-icon-sm ac-icon-emerald" />
+                        ) : (
+                          <Copy className="ac-icon-sm" />
+                        )}
+                        <span className="ac-tool-mode-text">
+                          {copiedKey === url ? t.copiedMsg : t.copyBtn}
+                        </span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
 
             <div className="ac-sd-section">
-              <span className="ac-field-label">{t.qualityLabel}</span>
-              <div className="ac-sd-row">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPcFpsMode('fast60');
-                    try { localStorage.setItem('aircast_pc_fps', 'fast60'); } catch {}
-                  }}
-                  className={`ac-sd-chip ${pcFpsMode === 'fast60' ? 'ac-sd-chip-on' : ''}`}
-                >
-                  {t.fpsFast}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPcFpsMode('hd1080');
-                    try { localStorage.setItem('aircast_pc_fps', 'hd1080'); } catch {}
-                  }}
-                  className={`ac-sd-chip ${pcFpsMode === 'hd1080' ? 'ac-sd-chip-on' : ''}`}
-                >
-                  {t.fpsHd}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPcFpsMode('saver');
-                    try { localStorage.setItem('aircast_pc_fps', 'saver'); } catch {}
-                  }}
-                  className={`ac-sd-chip ${pcFpsMode === 'saver' ? 'ac-sd-chip-on' : ''}`}
-                >
-                  {t.fpsEco}
-                </button>
-              </div>
+              <span className="ac-field-label">{t.audioBufferLabel}</span>
               <div className="ac-sd-row">
                 <button
                   type="button"
                   onClick={() => {
                     setAudioBufferMode('smooth');
-                    try { localStorage.setItem('aircast_audio_buf', 'smooth'); } catch {}
+                    try {
+                      localStorage.setItem('aircast_audio_buf', 'smooth');
+                    } catch {
+                      // ignore
+                    }
                   }}
                   className={`ac-sd-chip ${audioBufferMode === 'smooth' ? 'ac-sd-chip-on' : ''}`}
                 >
@@ -2863,7 +2869,11 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setAudioBufferMode('low');
-                    try { localStorage.setItem('aircast_audio_buf', 'low'); } catch {}
+                    try {
+                      localStorage.setItem('aircast_audio_buf', 'low');
+                    } catch {
+                      // ignore
+                    }
                   }}
                   className={`ac-sd-chip ${audioBufferMode === 'low' ? 'ac-sd-chip-on' : ''}`}
                 >
@@ -2872,67 +2882,19 @@ export default function App() {
               </div>
             </div>
 
-            <div className="ac-pc-cast-box">
-              <label htmlFor="cast-target-ip" className="ac-field-label">
-                {t.connectByIp}
-              </label>
-              <input
-                id="cast-target-ip"
-                type="text"
-                value={targetPhoneIp}
-                placeholder="192.168.42.129:3000"
-                onChange={(e) => setTargetPhoneIp(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleCastPcToPhone();
-                }}
-                className="ac-input ac-input-full"
-              />
-              <button
-                type="button"
-                onClick={handleCastPcToPhone}
-                className="ac-save-btn ac-primary-btn-full"
-              >
-                <Cast className="ac-icon-sm" />
-                <span className="ac-btn-text-gap">{t.connectNow}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowReceivePanel(false);
+                setShowUsbPanel(true);
+              }}
+              className="ac-sec-btn"
+            >
+              <Usb className="ac-icon-sm ac-icon-sky" />
+              <span className="ac-btn-text-gap">{t.usbBtn}</span>
+            </button>
 
-            <div className="ac-quick-row-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCastPanel(false);
-                  setShowUsbPanel(true);
-                }}
-                className="ac-quick-btn"
-              >
-                <Usb className="ac-icon-sm ac-icon-sky" />
-                <span className="ac-tool-mode-text">{t.usbBadge}</span>
-              </button>
-              {typeof window !== 'undefined' && window.AndroidTVBridge?.openSystemCastSettings && (
-                <button
-                  type="button"
-                  onClick={() => window.AndroidTVBridge?.openSystemCastSettings?.()}
-                  className="ac-quick-btn"
-                >
-                  <ExternalLink className="ac-icon-sm ac-icon-sky" />
-                  <span className="ac-tool-mode-text">{t.systemCastShort}</span>
-                </button>
-              )}
-              {isCasting && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopCasting();
-                    setShowCastPanel(false);
-                  }}
-                  className="ac-tool-danger"
-                >
-                  <Power className="ac-icon-sm" />
-                  <span className="ac-tool-mode-text">{t.stop}</span>
-                </button>
-              )}
-            </div>
+            <p className="ac-receive-note">{t.receiveHint}</p>
           </div>
         </div>
       )}
