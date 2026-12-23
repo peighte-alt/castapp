@@ -1,17 +1,18 @@
 {
   "name": "aircast-pc",
   "productName": "AirCast PC",
-  "version": "1.0.0",
-  "description": "AirCast TV Offline - Windows PC & USB Screen Mirroring",
+  "version": "1.1.0",
+  "description": "AirCast TV Offline - SuperDisplay-style USB & Wi-Fi Screen Mirroring + Touch Control",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win portable --x64 --publish never"
+    "build:win": "electron-builder --win nsis --x64 --publish never"
   },
   "build": {
     "appId": "com.aircast.pc.offline",
     "productName": "AirCast PC",
     "asar": false,
+    "forceCodeSigning": false,
     "directories": {
       "output": "release"
     },
@@ -19,13 +20,25 @@
       "main.js",
       "preload.js",
       "server.js",
+      "windowsInput.js",
       "www/**/*",
       "icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "platform-tools",
+        "to": "platform-tools",
+        "filter": [
+          "adb.exe",
+          "AdbWinApi.dll",
+          "AdbWinUsbApi.dll"
+        ]
+      }
     ],
     "win": {
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
@@ -33,9 +46,16 @@
       ],
       "icon": "icon.png",
       "artifactName": "AirCast-PC.exe",
-      "signAndEditExecutable": false
+      "verifyUpdateCodeSignature": false
     },
-    "portable": {
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AirCast PC",
+      "runAfterFinish": true,
       "artifactName": "AirCast-PC.exe"
     }
   },

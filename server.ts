@@ -266,12 +266,16 @@ app.post(
 
     if (!wasActive) {
       const room = rooms.get(pin);
+      const rawCtrl = String(req.query.ctrl || '').trim().slice(0, 160);
+      const safeCtrl =
+        rawCtrl.startsWith('http://') && !rawCtrl.includes(' ') ? rawCtrl : undefined;
       sendJson(room?.receiver || null, {
         type: 'mirror:started',
         pin,
         senderName,
         streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}`,
         audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}`,
+        controlUrl: safeCtrl,
         hasAudio: true,
         sampleRate: channel.audioSampleRate,
         channels: channel.audioChannels,

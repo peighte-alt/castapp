@@ -11,6 +11,7 @@ import {
   Maximize,
   Minimize,
   MonitorDown,
+  MousePointer2,
   Power,
   Scaling,
   Smartphone,
@@ -106,6 +107,16 @@ const COPY = {
     createShortcut: 'បង្កើត Shortcut លើ Desktop',
     shortcutCreated: 'បានបង្កើត Shortcut "AirCast PC" លើ Desktop រួចរាល់',
     shortcutFailed: 'មិនអាចបង្កើត Shortcut លើ Desktop បានទេ',
+    fpsFast: '60 FPS (USB លឿន)',
+    fpsHd: 'HD 1080p (ច្បាស់)',
+    touchCtrlOn: 'Touch/Mouse: បើក',
+    touchCtrlOff: 'Touch/Mouse: បិទ',
+    autoUsbOn: 'ភ្ជាប់ USB ស្វ័យប្រវត្តិ: បើក',
+    autoUsbOff: 'ភ្ជាប់ USB ស្វ័យប្រវត្តិ: បិទ',
+    selectMonitor: 'អេក្រង់កុំព្យូទ័រ (Monitor)',
+    touchModeOn: 'បើកបញ្ជា Touch/Mouse លើកុំព្យូទ័រ',
+    touchModeOff: 'បិទបញ្ជា Touch/Mouse',
+    usbBadge: 'USB',
   },
   en: {
     title: 'Wireless Projection',
@@ -176,6 +187,16 @@ const COPY = {
     createShortcut: 'Create Desktop Shortcut',
     shortcutCreated: 'Created "AirCast PC" shortcut on Desktop',
     shortcutFailed: 'Could not create Desktop shortcut',
+    fpsFast: '60 FPS (Fast USB)',
+    fpsHd: 'HD 1080p (Sharp)',
+    touchCtrlOn: 'Touch/Mouse: ON',
+    touchCtrlOff: 'Touch/Mouse: OFF',
+    autoUsbOn: 'Auto USB Connect: ON',
+    autoUsbOff: 'Auto USB Connect: OFF',
+    selectMonitor: 'PC Monitor',
+    touchModeOn: 'PC Touch/Mouse control ON',
+    touchModeOff: 'PC Touch/Mouse control OFF',
+    usbBadge: 'USB',
   },
 };
 
@@ -248,12 +269,60 @@ export default function App() {
       return '';
     }
   });
+  const [pcFpsMode, setPcFpsMode] = useState<'fast60' | 'hd1080'>(() => {
+    try {
+      return localStorage.getItem('aircast_pc_fps') === 'hd1080' ? 'hd1080' : 'fast60';
+    } catch {
+      return 'fast60';
+    }
+  });
+  const [pcTouchControl, setPcTouchControl] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('aircast_pc_touch') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [autoConnectUsb, setAutoConnectUsb] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('aircast_auto_usb') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [pcDisplays, setPcDisplays] = useState<
+    Array<{ id: string; name: string; width: number; height: number }>
+  >([]);
+  const [selectedDisplayId, setSelectedDisplayId] = useState<string>('');
+  const lastAutoUsbPinRef = useRef<string>('');
 
   // Receiving state (auto fullscreen when another device casts here)
   const [receiveMode, setReceiveMode] = useState<'idle' | 'webrtc' | 'mjpeg'>('idle');
   const [receiveFrom, setReceiveFrom] = useState('');
   const [mjpegUrl, setMjpegUrl] = useState('');
   const [audioStreamUrl, setAudioStreamUrl] = useState('');
+  const [remoteControlUrl, setRemoteControlUrl] = useState('');
+  const [touchMode, setTouchMode] = useState<boolean>(false);
+  const receiveImgRef = useRef<HTMLImageElement | null>(null);
+  const touchStateRef = useRef<{
+    down: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    lastTapAt: number;
+    lastMoveAt: number;
+    lastScrollY: number;
+    twoFinger: boolean;
+  }>({
+    down: false,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    lastTapAt: 0,
+    lastMoveAt: 0,
+    lastScrollY: 0,
+    twoFinger: false,
+  });
   const [audioMeta, setAudioMeta] = useState<{ sampleRate: number; channels: number }>({
     sampleRate: 44100,
     channels: 2,
@@ -664,6 +733,13 @@ export default function App() {
           });
         }
       }
+      if (latestSignal.controlUrl) {
+        setRemoteControlUrl(latestSignal.controlUrl);
+        setTouchMode(deviceKind !== 'computer');
+      } else {
+        setRemoteControlUrl('');
+        setTouchMode(false);
+      }
       setReceiveMode('mjpeg');
       setReceiveFrom(senderLabel);
       setShowToolbar(true);
@@ -686,6 +762,8 @@ export default function App() {
       stopPcmAudio();
       setMjpegUrl('');
       setAudioStreamUrl('');
+      setRemoteControlUrl('');
+      setTouchMode(false);
       setReceiveMode('idle');
       setReceiveFrom('');
       return;
@@ -965,7 +1043,12 @@ export default function App() {
     };
   }, [receiveMode, audioStreamUrl, audioMeta.sampleRate, audioMeta.channels, stopPcmAudio]);
 
-  const startDirectPcCast = async (baseUrl: string, rawPin: string, label: string) => {
+  const startDirectPcCast = async (
+    baseUrl: string,
+    rawPin: string,
+    label: string,
+    isUsbTarget = false
+  ) => {
     const cleanBase = baseUrl.replace(/\/+$/, '');
     let pin = rawPin.trim();
     if (!pin) {
@@ -991,12 +1074,32 @@ export default function App() {
       return;
     }
 
+    const useHd = pcFpsMode === 'hd1080';
+    const captureWidth = useHd ? 1920 : 1280;
+    const captureHeight = useHd ? 1080 : 720;
+    const targetFps = useHd ? 30 : 60;
+    const maxEdge = useHd ? 1920 : 1280;
+    const jpegQuality = useHd ? 0.84 : isUsbTarget ? 0.72 : 0.76;
+    const frameGapMs = isUsbTarget ? (useHd ? 6 : 0) : useHd ? 16 : 12;
+
+    let ctrlUrl = '';
+    if (pcTouchControl && window.AirCastDesktop?.getControlUrl) {
+      try {
+        await window.AirCastDesktop.setTouchEnabled?.(true);
+        ctrlUrl = await window.AirCastDesktop.getControlUrl(cleanBase);
+      } catch {
+        ctrlUrl = '';
+      }
+    } else if (!pcTouchControl) {
+      window.AirCastDesktop?.setTouchEnabled?.(false).catch(() => {});
+    }
+
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          frameRate: { ideal: 30, max: 30 },
+          width: { ideal: captureWidth },
+          height: { ideal: captureHeight },
+          frameRate: { ideal: targetFps, max: targetFps },
         },
         audio: {
           echoCancellation: false,
@@ -1085,19 +1188,19 @@ export default function App() {
       }
 
       const canvas = document.createElement('canvas');
-      const ctx2d = canvas.getContext('2d');
+      const ctx2d = canvas.getContext('2d', { alpha: false });
+      const ctrlParam = ctrlUrl ? `&ctrl=${encodeURIComponent(ctrlUrl)}` : '';
       const frameUrl = `${cleanBase}/api/mirror/frame?pin=${encodeURIComponent(
         pin
-      )}&name=${encodeURIComponent(deviceName)}`;
+      )}&name=${encodeURIComponent(deviceName)}${ctrlParam}`;
       let failures = 0;
 
       const sendNextFrame = () => {
         if (!directCastActiveRef.current) return;
         if (!video.videoWidth || !video.videoHeight || !ctx2d) {
-          directCastTimerRef.current = window.setTimeout(sendNextFrame, 60);
+          directCastTimerRef.current = window.setTimeout(sendNextFrame, 30);
           return;
         }
-        const maxEdge = 1280;
         const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
         const w = Math.max(2, Math.round(video.videoWidth * scale));
         const h = Math.max(2, Math.round(video.videoHeight * scale));
@@ -1110,7 +1213,7 @@ export default function App() {
           async (blob) => {
             if (!directCastActiveRef.current) return;
             if (!blob) {
-              directCastTimerRef.current = window.setTimeout(sendNextFrame, 40);
+              directCastTimerRef.current = window.setTimeout(sendNextFrame, 16);
               return;
             }
             try {
@@ -1131,10 +1234,10 @@ export default function App() {
               stopCasting();
               return;
             }
-            directCastTimerRef.current = window.setTimeout(sendNextFrame, 30);
+            directCastTimerRef.current = window.setTimeout(sendNextFrame, frameGapMs);
           },
           'image/jpeg',
-          0.8
+          jpegQuality
         );
       };
       sendNextFrame();
@@ -1142,6 +1245,90 @@ export default function App() {
       stopCasting();
     }
   };
+
+  // Load PC monitors when USB/PC settings panel opens inside AirCast-PC.exe
+  useEffect(() => {
+    if (!showUsbPanel || !window.AirCastDesktop?.getDisplays) return;
+    window.AirCastDesktop.getDisplays()
+      .then((list) => {
+        if (Array.isArray(list)) {
+          setPcDisplays(list);
+          if (!selectedDisplayId && list[0]?.id) setSelectedDisplayId(list[0].id);
+        }
+      })
+      .catch(() => {});
+  }, [showUsbPanel, selectedDisplayId]);
+
+  // SuperDisplay-style Auto-Connect when a USB phone/tablet is plugged in (desktop .exe)
+  useEffect(() => {
+    if (!isDesktopApp || !autoConnectUsb || castState !== 'idle') return;
+    const usbPeer = udpPeers.find((p) => p.usb);
+    if (!usbPeer) {
+      lastAutoUsbPinRef.current = '';
+      return;
+    }
+    const key = `${usbPeer.pin}:${usbPeer.serverUrl || ''}`;
+    if (lastAutoUsbPinRef.current === key) return;
+    lastAutoUsbPinRef.current = key;
+    handleSelectDevice(usbPeer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDesktopApp, autoConnectUsb, castState, udpPeers]);
+
+  // Send remote touch/mouse event back to Windows PC
+  const sendRemoteInput = useCallback(
+    (payload: Record<string, unknown>) => {
+      if (!remoteControlUrl || !touchMode) return;
+      fetch(remoteControlUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    },
+    [remoteControlUrl, touchMode]
+  );
+
+  // Map touch/pointer client coords accurately onto normalized [0..1] inside displayed PC screen image
+  const mapTouchToNormalized = useCallback(
+    (clientX: number, clientY: number) => {
+      const img = receiveImgRef.current;
+      if (!img) return null;
+      const rect = img.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const nw = img.naturalWidth || rect.width;
+      const nh = img.naturalHeight || rect.height;
+      let left = rect.left;
+      let top = rect.top;
+      let w = rect.width;
+      let h = rect.height;
+
+      if (displayMode === 'contain') {
+        const imgAspect = nw / nh;
+        const boxAspect = rect.width / rect.height;
+        if (imgAspect > boxAspect) {
+          h = rect.width / imgAspect;
+          top = rect.top + (rect.height - h) / 2;
+        } else {
+          w = rect.height * imgAspect;
+          left = rect.left + (rect.width - w) / 2;
+        }
+      } else if (displayMode === 'cover') {
+        const imgAspect = nw / nh;
+        const boxAspect = rect.width / rect.height;
+        if (imgAspect > boxAspect) {
+          w = rect.height * imgAspect;
+          left = rect.left - (w - rect.width) / 2;
+        } else {
+          h = rect.width / imgAspect;
+          top = rect.top - (h - rect.height) / 2;
+        }
+      }
+
+      const nx = Math.max(0, Math.min(1, (clientX - left) / w));
+      const ny = Math.max(0, Math.min(1, (clientY - top) / h));
+      return { nx, ny };
+    },
+    [displayMode]
+  );
 
   // One-tap project to any discovered device
   const handleSelectDevice = async (peer: DiscoveredPeer) => {
@@ -1154,6 +1341,8 @@ export default function App() {
         : window.location.origin.startsWith('https://')
         ? window.location.origin
         : peer.serverUrl || (peer.ip ? `http://${peer.ip}:${peer.port || 3000}` : window.location.origin);
+
+    const isUsbTarget = Boolean(peer.usb) || peerBase.includes('127.0.0.1:3001');
 
     // Inside Android APK -> real native MediaProjection HD video + internal audio directly to peer's LAN server!
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
@@ -1185,8 +1374,8 @@ export default function App() {
       return;
     }
 
-    // Inside Windows AirCast-PC.exe, 127.0.0.1:3000, or HTTPS -> 1-click direct HD video + audio cast!
-    await startDirectPcCast(peerBase, peer.pin, peer.name);
+    // Inside Windows AirCast-PC.exe, 127.0.0.1:3000, or HTTPS -> 1-click direct 60fps USB / HD cast!
+    await startDirectPcCast(peerBase, peer.pin, peer.name, isUsbTarget);
   };
 
   const handleCancelOrStop = () => {
@@ -1660,12 +1849,89 @@ export default function App() {
         >
           {receiveMode === 'mjpeg' && mjpegUrl && (
             <img
+              ref={receiveImgRef}
               src={mjpegUrl}
               alt={receiveFrom}
-              className={`ac-media ${mediaFitClass}`}
+              draggable={false}
+              className={`ac-media ${mediaFitClass} ${remoteControlUrl && touchMode ? 'ac-media-touch' : ''}`}
               style={{
                 transform: `scale(${displayZoom})`,
                 WebkitTransform: `scale(${displayZoom})`,
+              }}
+              onClick={(e) => {
+                if (remoteControlUrl && touchMode) e.stopPropagation();
+              }}
+              onTouchStart={(e) => {
+                if (!remoteControlUrl || !touchMode) return;
+                e.stopPropagation();
+                if (e.touches.length === 2) {
+                  touchStateRef.current.twoFinger = true;
+                  touchStateRef.current.lastScrollY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                  return;
+                }
+                const pt = e.touches[0];
+                if (!pt) return;
+                const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
+                if (!norm) return;
+                touchStateRef.current.down = true;
+                touchStateRef.current.moved = false;
+                touchStateRef.current.twoFinger = false;
+                touchStateRef.current.startX = pt.clientX;
+                touchStateRef.current.startY = pt.clientY;
+                sendRemoteInput({ action: 'down', nx: norm.nx, ny: norm.ny });
+              }}
+              onTouchMove={(e) => {
+                if (!remoteControlUrl || !touchMode) return;
+                e.stopPropagation();
+                if (e.touches.length === 2) {
+                  const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                  const dy = (midY - touchStateRef.current.lastScrollY) * 6;
+                  touchStateRef.current.lastScrollY = midY;
+                  if (Math.abs(dy) >= 12) sendRemoteInput({ action: 'scroll', dy });
+                  return;
+                }
+                const pt = e.touches[0];
+                if (!pt || !touchStateRef.current.down) return;
+                const now = Date.now();
+                if (now - touchStateRef.current.lastMoveAt < 28) return;
+                touchStateRef.current.lastMoveAt = now;
+                if (
+                  Math.abs(pt.clientX - touchStateRef.current.startX) > 6 ||
+                  Math.abs(pt.clientY - touchStateRef.current.startY) > 6
+                ) {
+                  touchStateRef.current.moved = true;
+                }
+                const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
+                if (norm) sendRemoteInput({ action: 'move', nx: norm.nx, ny: norm.ny });
+              }}
+              onTouchEnd={(e) => {
+                if (!remoteControlUrl || !touchMode) return;
+                e.stopPropagation();
+                if (touchStateRef.current.twoFinger) {
+                  if (e.touches.length === 0) touchStateRef.current.twoFinger = false;
+                  return;
+                }
+                const pt = e.changedTouches[0];
+                if (!pt) return;
+                const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
+                touchStateRef.current.down = false;
+                if (!norm) return;
+                const now = Date.now();
+                if (!touchStateRef.current.moved && now - touchStateRef.current.lastTapAt < 320) {
+                  sendRemoteInput({ action: 'up', nx: norm.nx, ny: norm.ny });
+                  sendRemoteInput({ action: 'dblclick', nx: norm.nx, ny: norm.ny });
+                  touchStateRef.current.lastTapAt = 0;
+                } else {
+                  sendRemoteInput({ action: 'up', nx: norm.nx, ny: norm.ny });
+                  if (!touchStateRef.current.moved) touchStateRef.current.lastTapAt = now;
+                }
+              }}
+              onContextMenu={(e) => {
+                if (!remoteControlUrl || !touchMode) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const norm = mapTouchToNormalized(e.clientX, e.clientY);
+                if (norm) sendRemoteInput({ action: 'rightclick', nx: norm.nx, ny: norm.ny });
               }}
             />
           )}
@@ -1765,6 +2031,24 @@ export default function App() {
                     : t.stretchMode}
                 </span>
               </button>
+
+              {remoteControlUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTouchMode((prev) => {
+                      const next = !prev;
+                      showToast(next ? t.touchModeOn : t.touchModeOff, 'info');
+                      return next;
+                    });
+                  }}
+                  aria-label={touchMode ? t.touchModeOn : t.touchModeOff}
+                  title={touchMode ? t.touchModeOn : t.touchModeOff}
+                  className={`ac-tool-btn ${touchMode ? 'ac-tool-btn-active' : ''}`}
+                >
+                  <MousePointer2 className="ac-icon-sm" />
+                </button>
+              )}
 
               <button
                 type="button"
@@ -2003,6 +2287,86 @@ export default function App() {
 
             {!isAndroidApp && supportsDisplayMedia && (
               <div className="ac-pc-cast-box">
+                {isDesktopApp && (
+                  <div className="ac-sd-section">
+                    <div className="ac-sd-row">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPcFpsMode('fast60');
+                          try { localStorage.setItem('aircast_pc_fps', 'fast60'); } catch {}
+                        }}
+                        className={`ac-sd-chip ${pcFpsMode === 'fast60' ? 'ac-sd-chip-on' : ''}`}
+                      >
+                        {t.fpsFast}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPcFpsMode('hd1080');
+                          try { localStorage.setItem('aircast_pc_fps', 'hd1080'); } catch {}
+                        }}
+                        className={`ac-sd-chip ${pcFpsMode === 'hd1080' ? 'ac-sd-chip-on' : ''}`}
+                      >
+                        {t.fpsHd}
+                      </button>
+                    </div>
+                    <div className="ac-sd-row">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPcTouchControl((prev) => {
+                            const next = !prev;
+                            try { localStorage.setItem('aircast_pc_touch', next ? '1' : '0'); } catch {}
+                            window.AirCastDesktop?.setTouchEnabled?.(next).catch(() => {});
+                            return next;
+                          });
+                        }}
+                        className={`ac-sd-chip ${pcTouchControl ? 'ac-sd-chip-on' : ''}`}
+                      >
+                        {pcTouchControl ? t.touchCtrlOn : t.touchCtrlOff}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoConnectUsb((prev) => {
+                            const next = !prev;
+                            try { localStorage.setItem('aircast_auto_usb', next ? '1' : '0'); } catch {}
+                            return next;
+                          });
+                        }}
+                        className={`ac-sd-chip ${autoConnectUsb ? 'ac-sd-chip-on' : ''}`}
+                      >
+                        {autoConnectUsb ? t.autoUsbOn : t.autoUsbOff}
+                      </button>
+                    </div>
+                    {pcDisplays.length > 1 && (
+                      <div className="ac-sd-row">
+                        <div style={{ width: '100%' }}>
+                          <label htmlFor="pc-display-select" className="ac-field-label">
+                            {t.selectMonitor}
+                          </label>
+                          <select
+                            id="pc-display-select"
+                            value={selectedDisplayId}
+                            onChange={(e) => {
+                              const id = e.target.value;
+                              setSelectedDisplayId(id);
+                              window.AirCastDesktop?.selectDisplay?.(id).catch(() => {});
+                            }}
+                            className="ac-sd-select"
+                          >
+                            {pcDisplays.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.name} ({d.width}×{d.height})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <label htmlFor="pc-target-ip" className="ac-field-label">
                   {t.targetPhoneIp}
                 </label>

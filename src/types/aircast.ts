@@ -123,6 +123,10 @@ declare global {
           usb?: boolean;
         }>;
       }>;
+      getDisplays?: () => Promise<Array<{ id: string; name: string; width: number; height: number }>>;
+      selectDisplay?: (sourceId: string) => Promise<{ ok: boolean; selectedId?: string }>;
+      getControlUrl?: (targetBase: string) => Promise<string>;
+      setTouchEnabled?: (enabled: boolean) => Promise<{ ok: boolean; enabled?: boolean }>;
       createDesktopShortcut?: () => Promise<{ ok: boolean; path?: string; existed?: boolean; error?: string }>;
       updateDiscoveryInfo?: (name: string, deviceType: string, pin: string) => void;
       openExternal?: (url: string) => void;

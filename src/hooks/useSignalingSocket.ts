@@ -10,6 +10,7 @@ export interface SignalMessage {
   senderName?: string;
   streamUrl?: string;
   audioUrl?: string;
+  controlUrl?: string;
   hasAudio?: boolean;
   sampleRate?: number;
   channels?: number;

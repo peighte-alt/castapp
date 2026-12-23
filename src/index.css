@@ -726,6 +726,71 @@ body,
   text-decoration: none;
 }
 
+.ac-media-touch {
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.ac-tool-btn-active {
+  background-color: rgba(56, 189, 248, 0.25);
+  color: #38BDF8;
+}
+
+.ac-sd-section {
+  margin-top: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background-color: #111318;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ac-sd-row {
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.ac-sd-row:first-child {
+  margin-top: 0;
+}
+
+.ac-sd-chip {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background-color: #1E222B;
+  color: #CBD5E1;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  margin-right: 6px;
+}
+
+.ac-sd-chip:last-child {
+  margin-right: 0;
+}
+
+.ac-sd-chip-on {
+  background-color: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7DD3FC;
+}
+
+.ac-sd-select {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: #1E222B;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
 /* Android TV D-Pad & Keyboard Focus Ring (works in all WebViews) */
 button:focus,
 button:focus-visible,

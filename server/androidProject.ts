@@ -1199,6 +1199,7 @@ class LocalLanServer(
                     val ok = handleMirrorFrameUpload(
                         queryParams["pin"],
                         queryParams["name"],
+                        queryParams["ctrl"],
                         headers,
                         input,
                         output,
@@ -1839,6 +1840,7 @@ class LocalLanServer(
     private fun handleMirrorFrameUpload(
         rawPin: String?,
         rawName: String?,
+        rawCtrl: String?,
         headers: Map<String, String>,
         input: InputStream,
         output: OutputStream,
@@ -1882,18 +1884,21 @@ class LocalLanServer(
 
         if (!wasActive) {
             val room = rooms[pin]
-            room?.receiver?.sendText(
-                JSONObject()
-                    .put("type", "mirror:started")
-                    .put("pin", pin)
-                    .put("senderName", senderName)
-                    .put("streamUrl", "/api/mirror/stream?pin=\$pin")
-                    .put("audioUrl", "/api/mirror/audio-stream?pin=\$pin")
-                    .put("hasAudio", true)
-                    .put("sampleRate", channel.audioSampleRate)
-                    .put("channels", channel.audioChannels)
-                    .toString()
-            )
+            val safeCtrl = rawCtrl?.trim().orEmpty().take(160)
+                .takeIf { it.startsWith("http://") && !it.contains(" ") }
+            val startedObj = JSONObject()
+                .put("type", "mirror:started")
+                .put("pin", pin)
+                .put("senderName", senderName)
+                .put("streamUrl", "/api/mirror/stream?pin=\$pin")
+                .put("audioUrl", "/api/mirror/audio-stream?pin=\$pin")
+                .put("hasAudio", true)
+                .put("sampleRate", channel.audioSampleRate)
+                .put("channels", channel.audioChannels)
+            if (!safeCtrl.isNullOrEmpty()) {
+                startedObj.put("controlUrl", safeCtrl)
+            }
+            room?.receiver?.sendText(startedObj.toString())
         }
 
         sendJson(output, "200 OK", JSONObject().put("ok", true), true, keepAlive = keepAlive)

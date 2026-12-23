@@ -116,19 +116,23 @@ function getDefaultGateways() {
 
 function findAdbBinary() {
   const exeDir = path.dirname(process.execPath || '');
+  const resDir = process.resourcesPath || '';
   const cwd = process.cwd();
   const localAppData = process.env.LOCALAPPDATA || '';
   const candidates = process.platform === 'win32'
     ? [
-        path.join(exeDir, 'adb.exe'),
+        resDir ? path.join(resDir, 'platform-tools', 'adb.exe') : '',
         path.join(exeDir, 'platform-tools', 'adb.exe'),
-        path.join(cwd, 'adb.exe'),
+        path.join(exeDir, 'adb.exe'),
         path.join(cwd, 'platform-tools', 'adb.exe'),
+        path.join(cwd, 'adb.exe'),
         localAppData ? path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe') : '',
         'adb.exe',
         'adb',
       ]
     : [
+        resDir ? path.join(resDir, 'platform-tools', 'adb') : '',
+        path.join(exeDir, 'platform-tools', 'adb'),
         path.join(exeDir, 'adb'),
         path.join(cwd, 'adb'),
         path.join(os.homedir(), 'Android', 'Sdk', 'platform-tools', 'adb'),
@@ -249,7 +253,20 @@ function wsFrame(text) {
   return Buffer.concat([head, payload]);
 }
 
-function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
+function isAllowedControlUrl(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:') return '';
+    const h = u.hostname;
+    if (h === '127.0.0.1' || h === 'localhost' || isPrivateIpv4(h)) {
+      return `${u.origin}${u.pathname}`;
+    }
+  } catch {}
+  return '';
+}
+
+function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null }) {
   const rooms = new Map();
   const socketMeta = new WeakMap();
   const clients = new Set();
@@ -531,6 +548,25 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
       return;
     }
 
+    if (p === '/api/input' && req.method === 'POST') {
+      const rawAddr = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+      const allowedAddr =
+        rawAddr === '127.0.0.1' || rawAddr === '::1' || isPrivateIpv4(rawAddr);
+      if (!allowedAddr || typeof onInputEvent !== 'function') {
+        sendJson(res, 403, { ok: false });
+        return;
+      }
+      try {
+        const buf = await readBody(req, 4096);
+        const evt = JSON.parse(buf.toString('utf8'));
+        const ok = Boolean(onInputEvent(evt));
+        sendJson(res, 200, { ok });
+      } catch {
+        sendJson(res, 400, { ok: false });
+      }
+      return;
+    }
+
     if (p === '/api/mirror/frame' && req.method === 'POST') {
       const pin = normalizePin(parsed.searchParams.get('pin'));
       if (!pin) {
@@ -556,12 +592,14 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
         ch.seq += 1;
         if (!wasActive) {
           const room = rooms.get(pin);
+          const controlUrl = isAllowedControlUrl(parsed.searchParams.get('ctrl'));
           sendWs(room && room.receiver, {
             type: 'mirror:started',
             pin,
             senderName: ch.senderName,
             streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}`,
             audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}`,
+            controlUrl: controlUrl || undefined,
             hasAudio: true,
             sampleRate: ch.sampleRate,
             channels: ch.channels,
@@ -965,12 +1003,32 @@ function createAirCastServer({ wwwDir, preferredPort = 3000 }) {
     try { server.close(); } catch {}
   }
 
+  function getControlUrlFor(targetBase) {
+    try {
+      const u = new URL(String(targetBase || ''));
+      const host = u.hostname;
+      if (host === '127.0.0.1' || host === 'localhost') {
+        return `http://127.0.0.1:${activePort}/api/input`;
+      }
+      const ips = getLocalAddresses();
+      const parts = host.split('.');
+      if (parts.length === 4) {
+        const prefix = `${parts[0]}.${parts[1]}.${parts[2]}.`;
+        const match = ips.find((ip) => ip.startsWith(prefix));
+        if (match) return `http://${match}:${activePort}/api/input`;
+      }
+      if (ips.length > 0) return `http://${ips[0]}:${activePort}/api/input`;
+    } catch {}
+    return `http://127.0.0.1:${activePort}/api/input`;
+  }
+
   return {
     start,
     stop,
     getPort: () => activePort,
     getPeers: getPeersList,
     scanUsb: scanUsbAndGateways,
+    getControlUrlFor,
     updateDiscoveryInfo,
   };
 }

@@ -105,9 +105,39 @@ jobs:
         working-directory: desktop
         run: npm install --no-audit --no-fund
 
-      - name: Build portable Windows AirCast-PC.exe
+      - name: Bundle official Android ADB platform-tools
+        shell: pwsh
+        run: |
+          $dest = "desktop/platform-tools"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          try {
+            $zipPath = "$env:TEMP\platform-tools-windows.zip"
+            Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath -UseBasicParsing
+            $extractDir = "$env:TEMP\pt-extract"
+            if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+            Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+            Copy-Item "$extractDir\platform-tools\adb.exe" -Destination $dest -Force
+            Copy-Item "$extractDir\platform-tools\AdbWinApi.dll" -Destination $dest -Force
+            Copy-Item "$extractDir\platform-tools\AdbWinUsbApi.dll" -Destination $dest -Force
+            Get-ChildItem $dest
+          } catch {
+            Write-Warning "Could not bundle adb.exe: $_"
+          }
+
+      - name: Build Windows installer AirCast-PC.exe
         working-directory: desktop
-        run: npm run build:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm run build:win
+          Get-ChildItem -Path release
+
+      - name: Verify AirCast-PC.exe output
+        shell: pwsh
+        run: |
+          $exe = Get-Item "desktop/release/AirCast-PC.exe"
+          Write-Host "Built AirCast-PC.exe: $([math]::Round($exe.Length / 1MB, 2)) MB"
+          if ($exe.Length -lt 10MB) { throw "AirCast-PC.exe is unexpectedly small!" }
 
       - name: Upload Windows EXE Artifact
         uses: actions/upload-artifact@v4

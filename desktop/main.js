@@ -1,8 +1,9 @@
-const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, screen, session, shell } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createAirCastServer } = require('./server');
+const { createWindowsInput } = require('./windowsInput');
 
 const LOG_FILE = path.join(os.tmpdir(), 'AirCast-PC-error.log');
 function logError(context, err) {
@@ -33,9 +34,34 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
 let localServer = null;
+let winInput = null;
+let selectedSourceId = '';
+let selectedDisplayBounds = null;
 
 const LOCAL_LAN_USB_URL_RE =
   /^http:\/\/(127\.0\.0\.1:3001|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?\//i;
+
+function getDisplayListWithBounds() {
+  return desktopCapturer
+    .getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
+    .then((sources) => {
+      const displays = screen.getAllDisplays();
+      return sources.map((src, idx) => {
+        const matched =
+          displays.find((d) => String(d.id) === String(src.display_id)) || displays[idx] || screen.getPrimaryDisplay();
+        const b = matched ? matched.bounds : { x: 0, y: 0, width: 1920, height: 1080 };
+        const scale = matched ? matched.scaleFactor || 1 : 1;
+        return {
+          id: src.id,
+          name: src.name || `Display ${idx + 1}`,
+          width: Math.round(b.width * scale),
+          height: Math.round(b.height * scale),
+          bounds: b,
+        };
+      });
+    })
+    .catch(() => []);
+}
 
 function createWindow(port) {
   const iconPath = path.join(__dirname, 'icon.png');
@@ -102,11 +128,13 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     try {
-      // Allow media capture automatically for 1-click PC -> Phone/TV screen + system audio casting
       session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
         const allowed = ['media', 'mediaKeySystem', 'display-capture', 'fullscreen', 'clipboard-sanitized-write'];
         callback(allowed.includes(permission));
       });
+
+      winInput = createWindowsInput();
+      winInput.setBoundsProvider(() => selectedDisplayBounds || screen.getPrimaryDisplay().bounds);
 
       try {
         session.defaultSession.setDisplayMediaRequestHandler(
@@ -114,11 +142,18 @@ if (!gotLock) {
             desktopCapturer
               .getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
               .then((sources) => {
-                if (sources && sources.length > 0) {
-                  callback({ video: sources[0], audio: 'loopback' });
-                } else {
+                if (!sources || sources.length === 0) {
                   callback({});
+                  return;
                 }
+                const chosen =
+                  (selectedSourceId && sources.find((s) => s.id === selectedSourceId)) || sources[0];
+                const displays = screen.getAllDisplays();
+                const matched =
+                  displays.find((d) => String(d.id) === String(chosen.display_id)) ||
+                  screen.getPrimaryDisplay();
+                selectedDisplayBounds = matched ? matched.bounds : null;
+                callback({ video: chosen, audio: 'loopback' });
               })
               .catch(() => callback({}));
           },
@@ -128,7 +163,7 @@ if (!gotLock) {
         logError('setDisplayMediaRequestHandler', err);
       }
 
-      // Use valid Chromium match pattern 'http://*/*' (wildcards inside IP octets throw synchronously and crash launch!)
+      // Use valid Chromium match pattern 'http://*/*' (wildcards inside IP octets throw synchronously!)
       try {
         session.defaultSession.webRequest.onHeadersReceived(
           { urls: ['http://*/*'] },
@@ -155,6 +190,7 @@ if (!gotLock) {
       localServer = createAirCastServer({
         wwwDir: path.join(__dirname, 'www'),
         preferredPort: 3000,
+        onInputEvent: (evt) => (winInput ? winInput.handleEvent(evt) : false),
       });
       const port = await localServer.start();
       if (!port) {
@@ -172,12 +208,11 @@ if (!gotLock) {
           if (exists && !force) {
             return { ok: true, path: shortcutPath, existed: true };
           }
-          // For portable electron-builder exe, PORTABLE_EXECUTABLE_FILE is the real downloaded .exe path (not %TEMP%!).
           const targetExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
           const ok = shell.writeShortcutLink(shortcutPath, exists ? 'replace' : 'create', {
             target: targetExe,
             cwd: path.dirname(targetExe),
-            description: 'AirCast TV Offline - Wireless & USB Screen Mirroring',
+            description: 'AirCast TV Offline - SuperDisplay-style USB & Wi-Fi Mirroring',
             icon: targetExe,
             iconIndex: 0,
           });
@@ -196,6 +231,24 @@ if (!gotLock) {
       ipcMain.handle('aircast:scan-usb', () =>
         localServer ? localServer.scanUsb() : { connected: false, peers: [] }
       );
+      ipcMain.handle('aircast:get-displays', async () => {
+        const list = await getDisplayListWithBounds();
+        return list.map(({ id, name, width, height }) => ({ id, name, width, height }));
+      });
+      ipcMain.handle('aircast:select-display', async (_evt, sourceId) => {
+        selectedSourceId = String(sourceId || '');
+        const list = await getDisplayListWithBounds();
+        const found = list.find((d) => d.id === selectedSourceId) || list[0];
+        selectedDisplayBounds = found ? found.bounds : null;
+        return { ok: true, selectedId: found ? found.id : '' };
+      });
+      ipcMain.handle('aircast:get-control-url', (_evt, targetBase) =>
+        localServer ? localServer.getControlUrlFor(targetBase) : ''
+      );
+      ipcMain.handle('aircast:set-touch-enabled', (_evt, enabled) => {
+        if (winInput) winInput.setEnabled(Boolean(enabled));
+        return { ok: true, enabled: winInput ? winInput.isEnabled() : false };
+      });
       ipcMain.handle('aircast:create-shortcut', () => createDesktopShortcut(true));
       ipcMain.on('aircast:update-discovery', (_evt, info) => {
         if (localServer) localServer.updateDiscoveryInfo(info);
@@ -220,6 +273,10 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    if (winInput) {
+      winInput.stop();
+      winInput = null;
+    }
     if (localServer) {
       localServer.stop();
       localServer = null;
