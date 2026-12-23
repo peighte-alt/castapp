@@ -22,8 +22,7 @@
       "server.js",
       "windowsInput.js",
       "www/**/*",
-      "icon.png",
-      "icon.ico"
+      "icon.png"
     ],
     "extraResources": [
       {
@@ -46,7 +45,7 @@
         }
       ],
       "executableName": "AirCastPC",
-      "icon": "icon.ico",
+      "icon": "icon.png",
       "artifactName": "AirCast-PC.exe",
       "verifyUpdateCodeSignature": false
     },
@@ -60,10 +59,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "AirCast PC",
       "runAfterFinish": true,
-      "include": "build/installer.nsh",
-      "installerIcon": "icon.ico",
-      "uninstallerIcon": "icon.ico",
-      "installerHeaderIcon": "icon.ico",
+      "include": "installer.nsh",
       "artifactName": "AirCast-PC.exe"
     }
   },
