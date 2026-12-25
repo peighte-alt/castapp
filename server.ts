@@ -257,8 +257,10 @@ app.post(
     }
     stoppedByReceiverUntil.delete(pin);
 
+    const rawSid = String(req.query.sid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+    const channelKey = rawSid ? `${pin}:${rawSid}` : pin;
     const senderName = String(req.query.name || 'Android Phone').trim().slice(0, 48) || 'Android Phone';
-    const channel = getOrCreateMirrorChannel(pin);
+    const channel = getOrCreateMirrorChannel(channelKey);
     const wasActive = channel.active;
     channel.active = true;
     channel.senderName = senderName;
@@ -269,12 +271,14 @@ app.post(
       const rawCtrl = String(req.query.ctrl || '').trim().slice(0, 160);
       const safeCtrl =
         rawCtrl.startsWith('http://') && !rawCtrl.includes(' ') ? rawCtrl : undefined;
+      const sidParam = rawSid ? `&sid=${encodeURIComponent(rawSid)}` : '';
       sendJson(room?.receiver || null, {
         type: 'mirror:started',
         pin,
+        senderId: rawSid || undefined,
         senderName,
-        streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}`,
-        audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}`,
+        streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}${sidParam}`,
+        audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}${sidParam}`,
         controlUrl: safeCtrl,
         hasAudio: true,
         sampleRate: channel.audioSampleRate,
@@ -320,11 +324,14 @@ app.post(
       return;
     }
 
+    const rawSid = String(req.query.sid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+    const channelKey = rawSid ? `${pin}:${rawSid}` : pin;
+    const sidParam = rawSid ? `&sid=${encodeURIComponent(rawSid)}` : '';
     const srRaw = Number(req.query.sr);
     const chRaw = Number(req.query.ch);
     const sampleRate = srRaw === 48000 || srRaw === 44100 || srRaw === 24000 || srRaw === 16000 ? srRaw : 44100;
     const channels = chRaw === 1 ? 1 : 2;
-    const channel = getOrCreateMirrorChannel(pin);
+    const channel = getOrCreateMirrorChannel(channelKey);
     const wasAudioActive = channel.audioActive;
     channel.audioActive = true;
     channel.audioSampleRate = sampleRate;
@@ -335,7 +342,8 @@ app.post(
       sendJson(room?.receiver || null, {
         type: 'mirror:audio-started',
         pin,
-        audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}&sr=${sampleRate}&ch=${channels}`,
+        senderId: rawSid || undefined,
+        audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}${sidParam}&sr=${sampleRate}&ch=${channels}`,
         sampleRate,
         channels,
       });
@@ -363,7 +371,8 @@ app.get('/api/mirror/stream', (req, res) => {
     res.status(400).json({ error: 'Invalid PIN' });
     return;
   }
-  const channel = getOrCreateMirrorChannel(pin);
+  const rawSid = String(req.query.sid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+  const channel = getOrCreateMirrorChannel(rawSid ? `${pin}:${rawSid}` : pin);
   req.socket.setNoDelay(true);
   res.writeHead(200, {
     'Content-Type': 'multipart/x-mixed-replace; boundary=aircastframe',
@@ -394,7 +403,8 @@ app.get('/api/mirror/audio-stream', (req, res) => {
     res.status(400).json({ error: 'Invalid PIN' });
     return;
   }
-  const channel = getOrCreateMirrorChannel(pin);
+  const rawSid = String(req.query.sid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+  const channel = getOrCreateMirrorChannel(rawSid ? `${pin}:${rawSid}` : pin);
   req.socket.setNoDelay(true);
   res.writeHead(200, {
     'Content-Type': 'application/octet-stream',
@@ -413,39 +423,63 @@ app.get('/api/mirror/audio-stream', (req, res) => {
   });
 });
 
+app.all('/api/mirror/volume', (req, res) => {
+  const pin = normalizePin(req.query.pin);
+  if (!pin) {
+    res.status(400).json({ error: 'Invalid PIN' });
+    return;
+  }
+  const volNum = Number(req.query.volume);
+  const volume = Number.isFinite(volNum) ? Math.max(0, Math.min(100, Math.round(volNum))) : 100;
+  const muted = req.query.muted === '1' || req.query.muted === 'true';
+  const room = rooms.get(pin);
+  sendJson(room?.receiver || null, { type: 'mirror:volume', pin, volume, muted });
+  res.json({ ok: true, volume, muted });
+});
+
 app.post('/api/mirror/stop', (req, res) => {
   const pin = normalizePin(req.query.pin);
   if (pin) {
-    if (req.query.by === 'receiver') {
+    const rawSid = String(req.query.sid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+    if (req.query.by === 'receiver' && !rawSid) {
       stoppedByReceiverUntil.set(pin, Date.now() + 2500);
-    } else {
+    } else if (!rawSid) {
       stoppedByReceiverUntil.delete(pin);
     }
-    const channel = mirrorChannels.get(pin);
-    if (channel) {
-      channel.active = false;
-      channel.audioActive = false;
-      channel.latestFrame = null;
-      for (const clientRes of Array.from(channel.listeners)) {
-        try {
-          clientRes.end();
-        } catch {
-          // Ignore close error
+    const keys = rawSid
+      ? [`${pin}:${rawSid}`]
+      : Array.from(mirrorChannels.keys()).filter((k) => k === pin || k.startsWith(`${pin}:`));
+    for (const key of keys) {
+      const channel = mirrorChannels.get(key);
+      if (channel) {
+        channel.active = false;
+        channel.audioActive = false;
+        channel.latestFrame = null;
+        for (const clientRes of Array.from(channel.listeners)) {
+          try {
+            clientRes.end();
+          } catch {
+            // Ignore close error
+          }
         }
-      }
-      for (const audioRes of Array.from(channel.audioListeners)) {
-        try {
-          audioRes.end();
-        } catch {
-          // Ignore close error
+        for (const audioRes of Array.from(channel.audioListeners)) {
+          try {
+            audioRes.end();
+          } catch {
+            // Ignore close error
+          }
         }
+        channel.listeners.clear();
+        channel.audioListeners.clear();
+        mirrorChannels.delete(key);
       }
-      channel.listeners.clear();
-      channel.audioListeners.clear();
-      mirrorChannels.delete(pin);
     }
     const room = rooms.get(pin);
-    sendJson(room?.receiver || null, { type: 'mirror:stopped', pin });
+    sendJson(room?.receiver || null, {
+      type: 'mirror:stopped',
+      pin,
+      senderId: rawSid || undefined,
+    });
   }
   res.json({ ok: true });
 });
@@ -560,6 +594,18 @@ wss.on('connection', (ws: WebSocket) => {
         payload: msg.payload,
         senderName: typeof msg.senderName === 'string' ? msg.senderName.slice(0, 48) : undefined,
       });
+      return;
+    }
+
+    if (type === 'mirror:volume') {
+      const meta = socketMeta.get(ws);
+      if (!meta || meta.role !== 'sender') return;
+      const room = rooms.get(meta.pin);
+      if (!room?.receiver) return;
+      const volNum = Number(msg.volume);
+      const volume = Number.isFinite(volNum) ? Math.max(0, Math.min(100, Math.round(volNum))) : 100;
+      const muted = Boolean(msg.muted);
+      sendJson(room.receiver, { type: 'mirror:volume', pin: meta.pin, volume, muted });
       return;
     }
 

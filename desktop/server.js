@@ -605,7 +605,10 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
           sendJson(res, 400, { error: 'Empty frame' });
           return;
         }
-        const ch = getCh(pin);
+        const rawSid = String(parsed.searchParams.get('sid') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+        const channelKey = rawSid ? `${pin}:${rawSid}` : pin;
+        const sidParam = rawSid ? `&sid=${encodeURIComponent(rawSid)}` : '';
+        const ch = getCh(channelKey);
         const wasActive = ch.active;
         ch.active = true;
         ch.senderName = (parsed.searchParams.get('name') || 'Device').slice(0, 48);
@@ -617,9 +620,10 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
           sendWs(room && room.receiver, {
             type: 'mirror:started',
             pin,
+            senderId: rawSid || undefined,
             senderName: ch.senderName,
-            streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}`,
-            audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}`,
+            streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}${sidParam}`,
+            audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}${sidParam}`,
             controlUrl: controlUrl || undefined,
             hasAudio: true,
             sampleRate: ch.sampleRate,
@@ -671,10 +675,13 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
           sendJson(res, 400, { error: 'Empty audio' });
           return;
         }
+        const rawSid = String(parsed.searchParams.get('sid') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+        const channelKey = rawSid ? `${pin}:${rawSid}` : pin;
+        const sidParam = rawSid ? `&sid=${encodeURIComponent(rawSid)}` : '';
         const srRaw = Number(parsed.searchParams.get('sr') || 44100);
         const sr = [48000, 44100, 24000, 16000].includes(srRaw) ? srRaw : 44100;
         const channels = Number(parsed.searchParams.get('ch')) === 1 ? 1 : 2;
-        const ch = getCh(pin);
+        const ch = getCh(channelKey);
         const wasAudio = ch.audioActive;
         ch.audioActive = true;
         ch.sampleRate = sr;
@@ -684,7 +691,8 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
           sendWs(room && room.receiver, {
             type: 'mirror:audio-started',
             pin,
-            audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}&sr=${sr}&ch=${channels}`,
+            senderId: rawSid || undefined,
+            audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}${sidParam}&sr=${sr}&ch=${channels}`,
             sampleRate: sr,
             channels,
           });
@@ -710,7 +718,8 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         sendJson(res, 400, { error: 'Invalid PIN' });
         return;
       }
-      const ch = getCh(pin);
+      const rawSid = String(parsed.searchParams.get('sid') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+      const ch = getCh(rawSid ? `${pin}:${rawSid}` : pin);
       if (req.socket && req.socket.setNoDelay) req.socket.setNoDelay(true);
       res.writeHead(200, {
         'Content-Type': 'multipart/x-mixed-replace; boundary=aircastframe',
@@ -739,7 +748,8 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         sendJson(res, 400, { error: 'Invalid PIN' });
         return;
       }
-      const ch = getCh(pin);
+      const rawSid = String(parsed.searchParams.get('sid') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+      const ch = getCh(rawSid ? `${pin}:${rawSid}` : pin);
       if (req.socket && req.socket.setNoDelay) req.socket.setNoDelay(true);
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
@@ -759,15 +769,45 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
       return;
     }
 
+    if (p === '/api/mirror/volume') {
+      const pin = normalizePin(parsed.searchParams.get('pin'));
+      if (!pin) {
+        sendJson(res, 400, { error: 'Invalid PIN' });
+        return;
+      }
+      const volNum = Number(parsed.searchParams.get('volume'));
+      const volume = Number.isFinite(volNum) ? Math.max(0, Math.min(100, Math.round(volNum))) : 100;
+      const muted = parsed.searchParams.get('muted') === '1' || parsed.searchParams.get('muted') === 'true';
+      const room = rooms.get(pin);
+      sendWs(room && room.receiver, { type: 'mirror:volume', pin, volume, muted });
+      sendJson(res, 200, { ok: true, volume, muted });
+      return;
+    }
+
     if (p === '/api/mirror/stop') {
       const pin = normalizePin(parsed.searchParams.get('pin'));
+      const rawSid = String(parsed.searchParams.get('sid') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
       const by = parsed.searchParams.get('by') || 'sender';
       if (pin) {
-        cleanupChannel(pin, by);
+        const keys = rawSid
+          ? [`${pin}:${rawSid}`]
+          : Array.from(channels.keys()).filter((k) => k === pin || k.startsWith(`${pin}:`));
+        for (const k of keys) {
+          cleanupChannel(k, rawSid ? 'sender' : by);
+        }
+        if (!rawSid && by === 'receiver') {
+          stoppedUntil.set(pin, Date.now() + 2500);
+        } else if (!rawSid) {
+          stoppedUntil.delete(pin);
+        }
         const room = rooms.get(pin);
-        sendWs(room && room.receiver, { type: 'mirror:stopped', pin });
+        sendWs(room && room.receiver, {
+          type: 'mirror:stopped',
+          pin,
+          senderId: rawSid || undefined,
+        });
       }
-      dlna.setTransportStopped();
+      if (!rawSid) dlna.setTransportStopped();
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -910,6 +950,15 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
               from: m.role,
               senderName: msg.senderName,
             });
+          } else if (t === 'mirror:volume') {
+            const m = socketMeta.get(sock);
+            if (!m || m.role !== 'sender') continue;
+            const room = rooms.get(m.pin);
+            if (!room || !room.receiver) continue;
+            const volNum = Number(msg.volume);
+            const volume = Number.isFinite(volNum) ? Math.max(0, Math.min(100, Math.round(volNum))) : 100;
+            const muted = Boolean(msg.muted);
+            sendWs(room.receiver, { type: 'mirror:volume', pin: m.pin, volume, muted });
           } else if (t === 'session:stop') {
             const m = socketMeta.get(sock);
             if (!m) continue;

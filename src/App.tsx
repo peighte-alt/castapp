@@ -1,22 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Bluetooth,
-  Cast,
   Check,
-  Copy,
-  Download,
   ExternalLink,
   Eye,
   EyeOff,
   Globe,
   Laptop,
+  LayoutGrid,
   Loader2,
   Maximize,
   Minimize,
   MonitorDown,
   MousePointer2,
   Power,
-  Radio,
   Scaling,
   Smartphone,
   Tablet,
@@ -39,31 +37,47 @@ import {
 import { generatePin } from './utils/clipboard';
 import type { DiscoveredPeer, Lang, NetworkInfo, ToastMessage } from './types/aircast';
 
-const RTC_CONFIG: RTCConfiguration = { iceServers: [] };
+function getRtcConfig(hasInternet: boolean): RTCConfiguration {
+  return {
+    iceServers: hasInternet ? [{ urls: 'stun:stun.l.google.com:19302' }] : [],
+  };
+}
+
+interface ReceiverSession {
+  id: string;
+  sid?: string;
+  mode: 'webrtc' | 'mjpeg' | 'dlna';
+  senderName: string;
+  mjpegUrl?: string;
+  dlnaUrl?: string;
+  dlnaMediaKind?: 'video' | 'image' | 'audio';
+  audioUrl?: string;
+  controlUrl?: string;
+}
 
 const COPY = {
   km: {
-    title: 'បញ្ចាំងអេក្រង់ឥតខ្សែ',
+    title: 'បញ្ចាំងអេក្រង់',
     searching: 'កំពុងស្វែងរកឧបករណ៍...',
     foundMany: (n: number) => `រកឃើញ ${n} ឧបករណ៍ — ចុចដើម្បីបញ្ចាំង`,
     connecting: (name: string) => `កំពុងភ្ជាប់ទៅ ${name}...`,
     projecting: (name: string) => `កំពុងបញ្ចាំងទៅ ${name}`,
-    hint: 'ត្រូវប្រាកដថាឧបករណ៍ទាំងពីរភ្ជាប់ Wi-Fi ឬ Hotspot តែមួយ និងបានបើកកម្មវិធីនេះ។',
+    hint: 'ឧបករណ៍នេះរួចរាល់សម្រាប់ទទួល និងបញ្ចាំងភ្លាមៗដោយមិនចាំបាច់មានអ៊ីនធឺណិត។',
+    netOnline: 'អ៊ីនធឺណិត៖ ជំនួយរលូន',
+    netOffline: 'គ្មានអ៊ីនធឺណិត (Local)',
     cancel: 'បោះបង់',
     stop: 'បញ្ឈប់',
     help: 'ជំនួយ',
     disconnect: 'ផ្តាច់',
-    helpTitle: 'ជំនួយ',
+    helpTitle: 'ជំនួយ & ការកំណត់',
     helpDesc:
-      'ដំឡើង ឬបើកកម្មវិធីនេះលើ Android TV, ទូរសព្ទ, Tablet ឬកុំព្យូទ័រ លើ Wi-Fi តែមួយ។ ឈ្មោះឧបករណ៍នឹងបង្ហាញដោយស្វ័យប្រវត្តិ — ចុចលើឈ្មោះដើម្បីបញ្ចាំងភ្លាម។',
+      'បើកកម្មវិធីនេះលើឧបករណ៍ទាំងពីរ (Wi-Fi, Hotspot, Bluetooth Tethering ឬ USB)។ ឈ្មោះឧបករណ៍នឹងបង្ហាញដោយស្វ័យប្រវត្តិ — ចុចលើឈ្មោះដើម្បីបញ្ចាំងភ្លាម។',
     thisDevice: 'ឈ្មោះឧបករណ៍នេះ',
     save: 'រក្សាទុក',
-    systemCast: 'បើក Wireless Projection របស់ទូរសព្ទ',
-    installApp: 'ដំឡើង App',
-    downloadApk: 'ទាញយកគម្រោង APK (.ZIP)',
+    installApp: 'ដំឡើងកម្មវិធីលើអេក្រង់',
     close: 'បិទ',
     langSwitch: 'English',
-    unsupportedCast: 'សូមដំឡើង APK លើទូរសព្ទ ឬប្រើ Wireless Projection របស់ប្រព័ន្ធ',
+    unsupportedCast: 'សូមប្រើកម្មវិធីលើទូរសព្ទ ឬភ្ជាប់តាម USB / Wi-Fi ក្នុងតំបន់',
     receivingFrom: (name: string) => `កំពុងបង្ហាញពី ${name}`,
     stoppedMsg: 'បានបញ្ឈប់ការបញ្ចាំង',
     fitMode: 'សមល្មម',
@@ -77,37 +91,31 @@ const COPY = {
     barHiddenHint: 'ចុចអេក្រង់ ឬប៊ូតុង 👁 ដើម្បីបង្ហាញរបា',
     mutedMsg: 'បានបិទសំឡេង',
     unmutedMsg: 'បានបើកសំឡេង',
+    senderVolLabel: 'កម្រិតសំឡេងឧបករណ៍ទី២',
     fullscreenOn: 'ពេញអេក្រង់',
     fullscreenOff: 'បង្ហាញរបាប្រព័ន្ធ',
     fullscreenUnsupported: 'ឧបករណ៍នេះកំពុងបង្ហាញពេញអេក្រង់រួចហើយ',
     usbBtn: 'USB ដោតប្រើ',
-    pcInstallBtn: 'កុំព្យូទ័រ / Browser',
-    usbModalTitle: 'ភ្ជាប់តាម USB (ដោតដំណើរការ)',
+    usbModalTitle: 'USB ដោតភ្លាម បញ្ចាំងភ្លាម (Offline)',
     usbConnected: (name: string) => `បានភ្ជាប់ USB: ${name}`,
     usbTetherActive: 'USB Tethering កំពុងដំណើរការ — ល្បឿនលឿនបំផុត',
     usbNotConnected: 'មិនទាន់មានខ្សែ USB ភ្ជាប់ទេ — សូមដោតខ្សែ USB',
     usbCheckBtn: 'ស្វែងរក / ភ្ជាប់ USB ភ្លាម',
     usbTetherBtn: 'បើក USB Tethering លើឧបករណ៍',
-    usbDownloadLauncher: 'ទាញយកកម្មវិធីកុំព្យូទ័រ & USB (.ZIP)',
-    pcZipShort: 'ទាញយក PC (.ZIP)',
-    savedDownloads: 'បានរក្សាទុកក្នុង Downloads: AirCast-PC-USB-Launcher.zip',
-    usbStep1: '១. ងាយបំផុត (មិនបាច់ Wi-Fi): ដោតខ្សែ USB ពីទូរសព្ទ/Tablet ទៅកុំព្យូទ័រ រួចបើក "USB Tethering" — ភ្ជាប់ភ្លាម!',
-    usbStep2: '២. ដោតដំណើរការស្វ័យប្រវត្តិ (ADB): ទាញយក USB Launcher (.ZIP) ខាងក្រោម ដើម្បីដោតខ្សែភ្លាមបើកភ្លាម។',
+    usbStep1: 'ដោតខ្សែ USB ពីទូរសព្ទ/Tablet ទៅកុំព្យូទ័រ ហើយបើក "USB Tethering" — ភ្ជាប់ និងបញ្ចាំងភ្លាមដោយមិនប្រើអ៊ីនធឺណិត។',
+    usbStep2: 'ការភ្ជាប់ស្វ័យប្រវត្តិ USB ត្រូវបានបើកជាស្រេច — ដោតភ្លាមទទួលភ្លាម។',
     usbDirectReady: 'រកឃើញឧបករណ៍ USB រួចរាល់ — កំពុងភ្ជាប់...',
-    usbDirectNotFound: 'ដោតខ្សែ USB រួចបើក USB Tethering ឬដំណើរការ USB Launcher លើកុំព្យូទ័រ',
+    usbDirectNotFound: 'សូមដោតខ្សែ USB រួចបើក USB Tethering លើឧបករណ៍',
     usbDetectedToast: (name: string) => `បានដោត USB: ${name}`,
     usbRemovedToast: 'បានដកខ្សែ USB',
-    pcGuideToast: 'ចុចរូប Install នៅចុងរបា URL ក្នុង Chrome/Edge ឬទាញយក .ZIP ខាងក្រោម',
     iosInstallHint: 'លើ iPhone/iPad៖ ចុច Share → Add to Home Screen',
     alreadyInstalled: 'បានដំឡើងជាកម្មវិធីរួចរាល់',
     castPcToPhone: 'បញ្ចាំងអេក្រង់កុំព្យូទ័រ → ទូរសព្ទ',
     targetPhoneIp: 'IP ទូរសព្ទ / Tablet (USB ឬ Wi-Fi)',
-    targetPhoneMissing: 'សូមវាយ IP ទូរសព្ទ (ឧ. 192.168.42.129:3000) ហើយបើក AirCast លើទូរសព្ទ',
+    targetPhoneMissing: 'សូមវាយ IP ទូរសព្ទ (ឧ. 192.168.42.129:3000) ហើយបើកកម្មវិធីលើទូរសព្ទ',
     castPcStarted: (name: string) => `កំពុងបញ្ចាំងអេក្រង់ PC ទៅ ${name}`,
-    downloadExe: 'ទាញយក AirCast-PC.exe (Windows)',
-    exeShort: 'ទាញយក .EXE',
     httpBlockedCast:
-      'Browser លើ HTTP ធម្មតាមិនអនុញ្ញាតចាប់អេក្រង់ទេ — សូមទាញយក AirCast-PC.exe ឬបើកតាម 127.0.0.1:3000',
+      'Browser លើ HTTP ធម្មតាមិនអនុញ្ញាតចាប់អេក្រង់ទេ — សូមបើកតាម 127.0.0.1:3000 ឬកម្មវិធីកុំព្យូទ័រ',
     createShortcut: 'បង្កើត Shortcut លើ Desktop',
     shortcutCreated: 'បានបង្កើត Shortcut "AirCast PC" លើ Desktop រួចរាល់',
     shortcutFailed: 'មិនអាចបង្កើត Shortcut លើ Desktop បានទេ',
@@ -115,66 +123,56 @@ const COPY = {
     fpsHd: 'HD 1080p (ច្បាស់)',
     touchCtrlOn: 'Touch/Mouse: បើក',
     touchCtrlOff: 'Touch/Mouse: បិទ',
-    autoUsbOn: 'ភ្ជាប់ USB ស្វ័យប្រវត្តិ: បើក',
-    autoUsbOff: 'ភ្ជាប់ USB ស្វ័យប្រវត្តិ: បិទ',
+    autoUsbOn: 'ដោតភ្លាមភ្ជាប់ភ្លាម: បើក',
+    autoUsbOff: 'ដោតភ្លាមភ្ជាប់ភ្លាម: បិទ',
     selectMonitor: 'អេក្រង់កុំព្យូទ័រ (Monitor)',
     touchModeOn: 'បើកបញ្ជា Touch/Mouse លើកុំព្យូទ័រ',
     touchModeOff: 'បិទបញ្ជា Touch/Mouse',
-    receiveModeBtn: 'ចាំទទួលការបញ្ចាំង',
-    receiveModeTitle: 'ចាំទទួលការបញ្ចាំង',
-    waitingExternal: 'កំពុងចាំទទួលពីឧបករណ៍ខាងក្រៅ...',
-    showToExternal: 'ឈ្មោះនេះនឹងបង្ហាញទៅឧបករណ៍ខាងក្រៅដែលប្រើ AirCast ឬបើកតំណខាងក្រោម។',
-    pairingPin: 'លេខកូដ PIN ផ្គូផ្គង',
-    localAddress: 'អាសយដ្ឋានបើកលើឧបករណ៍ខាងក្រៅ',
-    copyBtn: 'ចម្លង',
-    copiedMsg: 'បានចម្លងរួចរាល់',
     audioBufferLabel: 'សំឡេង & ភាពរលូន',
     audioSmooth: 'រលូន (គ្មានអាក់)',
     audioLowLatency: 'USB លឿន (Low Latency)',
-    miracastBtn: 'Miracast',
-    miracastTitle: 'Miracast (Wireless Display)',
-    miracastOpenBtn: 'បើក Wireless Display / Miracast',
-    miracastStep1: 'លើ Windows: ចុច Win + K (ឬ Win + P) ឬបើក Settings → System → Projecting to this PC។',
-    miracastStep2: 'លើ Android: បើក Cast / Smart View / Wireless Display ដើម្បីភ្ជាប់អេក្រង់ផ្ទាល់។',
-    miracastBrowserHint: 'ក្នុង Browser មិនអាចបើកម៉ឺនុយ Miracast ដោយផ្ទាល់បានទេ — សូមដំឡើង APK ឬ AirCast-PC.exe ឬបើកតាម Settings ឧបករណ៍។',
     bluetoothBtn: 'Bluetooth',
-    bluetoothTitle: 'ភ្ជាប់តាម Bluetooth',
+    bluetoothTitle: 'ភ្ជាប់ Bluetooth (Offline)',
     bluetoothOpenSettings: 'បើកការកំណត់ Bluetooth',
     bluetoothTetherBtn: 'បើក Bluetooth Tethering',
-    bluetoothScanWeb: 'ស្វែងរកឧបករណ៍ Bluetooth (Web)',
+    bluetoothScanWeb: 'ស្វែងរកឧបករណ៍ Bluetooth',
     bluetoothPairedLabel: 'ឧបករណ៍ Bluetooth ដែលបានភ្ជាប់',
     bluetoothEmpty: 'មិនទាន់រកឃើញឧបករណ៍ Bluetooth ដែលបានផ្គូផ្គងទេ',
     bluetoothPairedTag: 'បានផ្គូផ្គង',
     bluetoothConnectedToast: (name: string) => `បានជ្រើស Bluetooth: ${name}`,
     bluetoothNote:
-      'Bluetooth សមស្របសម្រាប់សំឡេង និង Bluetooth Tethering (ចែករំលែក IP ក្នុងតំបន់)។ ដោយសារល្បឿន Bluetooth តូច សូមប្រើ Wi-Fi / Hotspot / USB / Miracast សម្រាប់វីដេអូអេក្រង់ HD រលូន។',
+      'Bluetooth ដំណើរការសម្រាប់ភ្ជាប់សំឡេង និង Bluetooth Tethering (ចែករំលែក IP ក្នុងតំបន់គ្មានអ៊ីនធឺណិត)។ សម្រាប់វីដេអូ HD រលូន សូមប្រើ USB / Wi-Fi / Hotspot។',
     bluetoothUnsupported: 'Browser នេះមិនគាំទ្រ Web Bluetooth ទេ — សូមបើកការកំណត់ Bluetooth របស់ឧបករណ៍។',
-    dlnaReadyLabel: 'DLNA រួចរាល់ — អាចបញ្ចាំងវីដេអូ/រូបភាពពី App ខាងក្រៅបាន',
-    receiveHint:
-      'ឈ្មោះនេះបង្ហាញលើឧបករណ៍ AirCast (Wi-Fi/Hotspot/USB) និងកម្មវិធី DLNA។',
+    incomingTitle: 'មានឧបករណ៍ថ្មីចង់បញ្ចាំង',
+    incomingDesc: (name: string) => `${name} កំពុងស្នើបញ្ចាំងមកឧបករណ៍នេះ។ តើអ្នកចង់ធ្វើដូចម្តេច?`,
+    incomingSwitch: 'ប្តូរទៅឧបករណ៍នេះ',
+    incomingSplit: 'បង្ហាញទាំងអស់ (ចែកអេក្រង់)',
+    incomingDismiss: 'រក្សាឧបករណ៍បច្ចុប្បន្ន',
+    splitCount: (n: number) => `${n} អេក្រង់`,
+    netHelpNote: 'ប្រើអ៊ីនធឺណិតឧបករណ៍ទី២ជំនួយពេលមានអ៊ីនធឺណិត និងប្តូរទៅ Local ដោយស្វ័យប្រវត្តិពេលគ្មានអ៊ីនធឺណិត។',
   },
   en: {
-    title: 'Wireless Projection',
+    title: 'Screen Projection',
     searching: 'Searching for devices...',
     foundMany: (n: number) => `${n} device${n === 1 ? '' : 's'} found — tap to cast`,
     connecting: (name: string) => `Connecting to ${name}...`,
     projecting: (name: string) => `Projecting to ${name}`,
-    hint: 'Make sure both devices are on the same Wi-Fi or Hotspot with projection open.',
+    hint: 'Ready to receive and project instantly, even without internet.',
+    netOnline: 'Online assist active',
+    netOffline: 'Offline (Local)',
     cancel: 'Cancel',
     stop: 'Stop',
     help: 'Help',
     disconnect: 'Disconnect',
-    helpTitle: 'Help',
+    helpTitle: 'Help & Settings',
     helpDesc:
-      'Open this app on your Android TV, phone, tablet, or computer on the same Wi-Fi. Nearby devices appear automatically — tap a name to start mirroring.',
+      'Open this app on both devices over Wi-Fi, Hotspot, Bluetooth Tethering, or USB. Nearby devices appear automatically — tap a name to cast.',
     thisDevice: 'This device name',
     save: 'Save',
-    systemCast: 'Open System Wireless Projection',
     installApp: 'Install App',
-    downloadApk: 'Download APK Project (.ZIP)',
     close: 'Close',
     langSwitch: 'ភាសាខ្មែរ',
-    unsupportedCast: 'Install the APK on mobile or use system Wireless Projection to cast out.',
+    unsupportedCast: 'Use the mobile app or connect over local USB / Wi-Fi.',
     receivingFrom: (name: string) => `Mirroring from ${name}`,
     stoppedMsg: 'Projection stopped',
     fitMode: 'Fit',
@@ -188,37 +186,31 @@ const COPY = {
     barHiddenHint: 'Tap screen or press 👁 to show bar',
     mutedMsg: 'Muted',
     unmutedMsg: 'Sound on',
+    senderVolLabel: 'Device 2 volume',
     fullscreenOn: 'Fullscreen on',
     fullscreenOff: 'System bars shown',
     fullscreenUnsupported: 'Fullscreen already active',
     usbBtn: 'USB Plug & Play',
-    pcInstallBtn: 'PC / Browser App',
-    usbModalTitle: 'USB Plug & Play',
+    usbModalTitle: 'USB Plug & Play (Offline)',
     usbConnected: (name: string) => `USB connected: ${name}`,
     usbTetherActive: 'USB Tethering active — ultra-low latency',
     usbNotConnected: 'No USB cable detected — plug in USB cable',
     usbCheckBtn: 'Detect / Connect USB Now',
     usbTetherBtn: 'Open USB Tethering Settings',
-    usbDownloadLauncher: 'Download PC & USB Launcher (.ZIP)',
-    pcZipShort: 'Get PC (.ZIP)',
-    savedDownloads: 'Saved to Downloads: AirCast-PC-USB-Launcher.zip',
-    usbStep1: '1. Zero-setup (no Wi-Fi): Plug USB cable phone/tablet to PC and turn ON "USB Tethering" — connects instantly.',
-    usbStep2: '2. Auto Plug & Play (ADB): Download the USB Launcher (.ZIP) below to auto-open on every USB plug-in.',
+    usbStep1: 'Plug a USB cable between phone/tablet and PC and turn ON "USB Tethering" — connects and casts instantly with no internet.',
+    usbStep2: 'USB auto-connect is enabled by default for plug-and-play mirroring.',
     usbDirectReady: 'USB device ready — connecting...',
-    usbDirectNotFound: 'Plug in USB and enable USB Tethering or run the PC USB Launcher.',
+    usbDirectNotFound: 'Plug in USB and enable USB Tethering on the device.',
     usbDetectedToast: (name: string) => `USB connected: ${name}`,
     usbRemovedToast: 'USB disconnected',
-    pcGuideToast: 'Click the Install icon in Chrome/Edge address bar or download the .ZIP below.',
     iosInstallHint: 'On iPhone/iPad: tap Share → Add to Home Screen',
     alreadyInstalled: 'App is already installed',
     castPcToPhone: 'Cast Computer Screen → Phone',
     targetPhoneIp: 'Phone / Tablet IP (USB or Wi-Fi)',
-    targetPhoneMissing: 'Enter phone IP (e.g. 192.168.42.129:3000) and keep AirCast open on phone',
+    targetPhoneMissing: 'Enter phone IP (e.g. 192.168.42.129:3000) and keep the app open on the phone',
     castPcStarted: (name: string) => `Casting PC screen to ${name}`,
-    downloadExe: 'Download AirCast-PC.exe (Windows)',
-    exeShort: 'Get .EXE',
     httpBlockedCast:
-      'Browsers block screen capture over plain LAN HTTP — download AirCast-PC.exe or open via 127.0.0.1:3000',
+      'Browsers block screen capture over plain LAN HTTP — open via 127.0.0.1:3000 or the desktop app.',
     createShortcut: 'Create Desktop Shortcut',
     shortcutCreated: 'Created "AirCast PC" shortcut on Desktop',
     shortcutFailed: 'Could not create Desktop shortcut',
@@ -231,38 +223,28 @@ const COPY = {
     selectMonitor: 'PC Monitor',
     touchModeOn: 'PC Touch/Mouse control ON',
     touchModeOff: 'PC Touch/Mouse control OFF',
-    receiveModeBtn: 'Receive Mode',
-    receiveModeTitle: 'Waiting for External Cast',
-    waitingExternal: 'Waiting for external devices...',
-    showToExternal: 'This name is broadcast to external AirCast devices and shown at the local URL below.',
-    pairingPin: 'Pairing PIN',
-    localAddress: 'Local address for external devices',
-    copyBtn: 'Copy',
-    copiedMsg: 'Copied',
-    audioBufferLabel: 'Audio buffering',
+    audioBufferLabel: 'Audio smoothness',
     audioSmooth: 'Smooth (No stutter)',
     audioLowLatency: 'USB Low-Latency',
-    miracastBtn: 'Miracast',
-    miracastTitle: 'Miracast (Wireless Display)',
-    miracastOpenBtn: 'Open Wireless Display / Miracast',
-    miracastStep1: 'On Windows: press Win + K (or Win + P), or open Settings → System → Projecting to this PC.',
-    miracastStep2: 'On Android: open Cast / Smart View / Wireless Display to mirror directly.',
-    miracastBrowserHint: 'Browsers cannot open system Miracast directly — install the APK or AirCast-PC.exe, or open your device settings.',
     bluetoothBtn: 'Bluetooth',
-    bluetoothTitle: 'Bluetooth Connection',
+    bluetoothTitle: 'Bluetooth (Offline)',
     bluetoothOpenSettings: 'Open Bluetooth Settings',
     bluetoothTetherBtn: 'Open Bluetooth Tethering',
-    bluetoothScanWeb: 'Scan Bluetooth Device (Web)',
+    bluetoothScanWeb: 'Scan Bluetooth Device',
     bluetoothPairedLabel: 'Paired Bluetooth devices',
     bluetoothEmpty: 'No paired Bluetooth devices found yet',
     bluetoothPairedTag: 'Paired',
     bluetoothConnectedToast: (name: string) => `Selected Bluetooth: ${name}`,
     bluetoothNote:
-      'Bluetooth works well for audio pairing and Bluetooth Tethering (local IP sharing). For smooth HD screen video, use Wi-Fi / Hotspot / USB / Miracast.',
+      'Bluetooth handles audio pairing and Bluetooth Tethering (offline local IP sharing). For smooth HD screen video, use USB / Wi-Fi / Hotspot.',
     bluetoothUnsupported: 'Web Bluetooth is not supported in this browser — open your device Bluetooth settings.',
-    dlnaReadyLabel: 'DLNA ready — cast video/photos from external apps',
-    receiveHint:
-      'This name appears on AirCast (Wi-Fi/Hotspot/USB) and DLNA apps.',
+    incomingTitle: 'New device wants to cast',
+    incomingDesc: (name: string) => `${name} is connecting to this screen. How would you like to display it?`,
+    incomingSwitch: 'Switch to this device',
+    incomingSplit: 'Show both (Split Screen)',
+    incomingDismiss: 'Keep current device',
+    splitCount: (n: number) => `${n} screens`,
+    netHelpNote: 'Uses internet assist automatically when available and switches to direct local mode when offline.',
   },
 };
 
@@ -297,12 +279,12 @@ export default function App() {
   const [draftName, setDraftName] = useState(deviceName);
   const [showHelp, setShowHelp] = useState(false);
   const [showUsbPanel, setShowUsbPanel] = useState(false);
-  const [showReceivePanel, setShowReceivePanel] = useState(false);
-  const [showMiracastPanel, setShowMiracastPanel] = useState(false);
   const [showBluetoothPanel, setShowBluetoothPanel] = useState(false);
   const [btDevices, setBtDevices] = useState<string[]>([]);
   const [btBusy, setBtBusy] = useState(false);
-  const [copiedKey, setCopiedKey] = useState('');
+  const [hasInternet, setHasInternet] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
   const [usbConnected, setUsbConnected] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -324,7 +306,6 @@ export default function App() {
       return '';
     }
   });
-  const [downloadingUsbZip, setDownloadingUsbZip] = useState(false);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [udpPeers, setUdpPeers] = useState<DiscoveredPeer[]>([]);
   const [latestSignal, setLatestSignal] = useState<SignalMessage | null>(null);
@@ -334,6 +315,19 @@ export default function App() {
   const [castState, setCastState] = useState<'idle' | 'connecting' | 'casting'>('idle');
   const [targetName, setTargetName] = useState('');
   const [nativeCasting, setNativeCasting] = useState(false);
+  const [senderVolume, setSenderVolume] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('aircast_sender_vol'));
+      return Number.isFinite(saved) && saved >= 0 && saved <= 100 ? saved : 100;
+    } catch {
+      return 100;
+    }
+  });
+  const [senderMuted, setSenderMuted] = useState<boolean>(false);
+  const senderVolumeRef = useRef<number>(senderVolume);
+  const senderMutedRef = useRef<boolean>(false);
+  const senderSidRef = useRef<string>(Math.random().toString(36).slice(2, 8));
+  const volSendTimerRef = useRef<number | null>(null);
   const [targetPhoneIp, setTargetPhoneIp] = useState<string>(() => {
     try {
       return localStorage.getItem('aircast_last_addr') || '';
@@ -367,9 +361,9 @@ export default function App() {
   });
   const [autoConnectUsb, setAutoConnectUsb] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('aircast_auto_usb') === '1';
+      return localStorage.getItem('aircast_auto_usb') !== '0';
     } catch {
-      return false;
+      return true;
     }
   });
   const [pcDisplays, setPcDisplays] = useState<
@@ -378,7 +372,9 @@ export default function App() {
   const [selectedDisplayId, setSelectedDisplayId] = useState<string>('');
   const lastAutoUsbPinRef = useRef<string>('');
 
-  // Receiving state (auto fullscreen when another device casts here)
+  // Receiving state (supports single default session or multi-device split-screen!)
+  const [sessions, setSessions] = useState<ReceiverSession[]>([]);
+  const [pendingSession, setPendingSession] = useState<ReceiverSession | null>(null);
   const [receiveMode, setReceiveMode] = useState<'idle' | 'webrtc' | 'mjpeg' | 'dlna'>('idle');
   const [receiveFrom, setReceiveFrom] = useState('');
   const [mjpegUrl, setMjpegUrl] = useState('');
@@ -418,6 +414,8 @@ export default function App() {
     channels: 2,
   });
   const [isMuted, setIsMuted] = useState(false);
+  const [remoteVolume, setRemoteVolume] = useState<number>(1);
+  const remoteVolumeRef = useRef<number>(1);
   const [displayMode, setDisplayMode] = useState<'contain' | 'cover' | 'fill'>(() => {
     try {
       const saved = localStorage.getItem('aircast_display_mode');
@@ -439,7 +437,6 @@ export default function App() {
     }
     return false;
   });
-  const [downloadingZip, setDownloadingZip] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const hideBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -463,7 +460,7 @@ export default function App() {
   const audioAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, install } = usePWAInstall();
   const isAndroidApp =
     typeof window !== 'undefined' && Boolean(window.AndroidTVBridge);
   const isDesktopApp =
@@ -474,8 +471,6 @@ export default function App() {
   const supportsDisplayMedia =
     typeof navigator !== 'undefined' &&
     Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
-  const pcExeDownloadUrl =
-    'https://github.com/peighte-alt/castapp/releases/latest/download/AirCast-PC.exe';
 
   const t = COPY[lang];
 
@@ -492,6 +487,18 @@ export default function App() {
 
   const { connected: wsConnected, rooms, send: sendSignal } =
     useSignalingSocket(handleSignal);
+
+  // Track internet availability for adaptive smooth streaming (online assist vs offline local)
+  useEffect(() => {
+    const onOnline = () => setHasInternet(true);
+    const onOffline = () => setHasInternet(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   // Fetch local network info when backed by Express or LocalLanServer
   useEffect(() => {
@@ -731,6 +738,30 @@ export default function App() {
     }
   }, []);
 
+  const applySessionPrimary = useCallback((session: ReceiverSession | null) => {
+    if (!session) {
+      setReceiveMode('idle');
+      setReceiveFrom('');
+      setMjpegUrl('');
+      setDlnaUrl('');
+      setAudioStreamUrl('');
+      setRemoteControlUrl('');
+      setTouchMode(false);
+      return;
+    }
+    setReceiveMode(session.mode);
+    setReceiveFrom(session.senderName);
+    if (session.mode === 'mjpeg') {
+      setMjpegUrl(session.mjpegUrl || '');
+      if (session.audioUrl) setAudioStreamUrl(session.audioUrl);
+      setRemoteControlUrl(session.controlUrl || '');
+      setTouchMode(Boolean(session.controlUrl) && deviceKind !== 'computer');
+    } else if (session.mode === 'dlna') {
+      setDlnaMediaKind(session.dlnaMediaKind || 'video');
+      setDlnaUrl(session.dlnaUrl || '');
+    }
+  }, [deviceKind]);
+
   const stopReceiving = useCallback(() => {
     stopPcmAudio();
     if (receivePcRef.current) {
@@ -741,7 +772,7 @@ export default function App() {
     if (receiveVideoRef.current) {
       receiveVideoRef.current.srcObject = null;
     }
-    if (receiveMode === 'mjpeg') {
+    if (receiveMode === 'mjpeg' || sessions.some((s) => s.mode === 'mjpeg')) {
       fetch(`/api/mirror/stop?pin=${encodeURIComponent(selfPin)}&by=receiver`, {
         method: 'POST',
       }).catch(() => {});
@@ -754,13 +785,94 @@ export default function App() {
       dlnaAudioRef.current.pause();
       dlnaAudioRef.current.removeAttribute('src');
     }
+    setSessions([]);
+    setPendingSession(null);
     setMjpegUrl('');
     setDlnaUrl('');
     setAudioStreamUrl('');
+    setRemoteControlUrl('');
+    setTouchMode(false);
     setShowToolbar(true);
     setReceiveMode('idle');
     setReceiveFrom('');
-  }, [receiveMode, selfPin, stopPcmAudio]);
+  }, [receiveMode, selfPin, sessions, stopPcmAudio]);
+
+  const removeSessionById = useCallback(
+    (id: string) => {
+      const target = sessions.find((s) => s.id === id);
+      if (target?.mode === 'mjpeg') {
+        const sidParam = target.sid ? `&sid=${encodeURIComponent(target.sid)}` : '';
+        fetch(`/api/mirror/stop?pin=${encodeURIComponent(selfPin)}${sidParam}&by=receiver`, {
+          method: 'POST',
+        }).catch(() => {});
+      }
+      if (target?.mode === 'webrtc') {
+        if (receivePcRef.current) {
+          receivePcRef.current.close();
+          receivePcRef.current = null;
+        }
+        receiveStreamRef.current = null;
+      }
+      setSessions((prev) => {
+        const next = prev.filter((s) => s.id !== id);
+        if (next.length === 0) {
+          stopPcmAudio();
+          applySessionPrimary(null);
+          setShowToolbar(true);
+        } else {
+          applySessionPrimary(next[0]);
+        }
+        return next;
+      });
+    },
+    [applySessionPrimary, selfPin, sessions, stopPcmAudio]
+  );
+
+  const acceptIncomingSwitch = useCallback(() => {
+    if (!pendingSession) return;
+    const incoming = pendingSession;
+    setPendingSession(null);
+    if (incoming.mode !== 'webrtc' && receivePcRef.current) {
+      receivePcRef.current.close();
+      receivePcRef.current = null;
+      receiveStreamRef.current = null;
+    }
+    if (incoming.mode === 'dlna') stopPcmAudio();
+    setSessions([incoming]);
+    applySessionPrimary(incoming);
+    setShowToolbar(true);
+    setShowHelp(false);
+  }, [applySessionPrimary, pendingSession, stopPcmAudio]);
+
+  const acceptIncomingSplit = useCallback(() => {
+    if (!pendingSession) return;
+    const incoming = pendingSession;
+    setPendingSession(null);
+    setSessions((prev) => {
+      if (prev.some((s) => s.id === incoming.id)) {
+        return prev.map((s) => (s.id === incoming.id ? incoming : s));
+      }
+      return [...prev, incoming].slice(0, 4);
+    });
+    if (incoming.mode === 'mjpeg' && incoming.audioUrl) {
+      setAudioStreamUrl((prev) => prev || incoming.audioUrl || '');
+    }
+    setShowToolbar(true);
+    setShowHelp(false);
+  }, [pendingSession]);
+
+  const dismissIncomingSession = useCallback(() => {
+    if (!pendingSession) return;
+    if (pendingSession.mode === 'mjpeg' && pendingSession.sid) {
+      fetch(
+        `/api/mirror/stop?pin=${encodeURIComponent(selfPin)}&sid=${encodeURIComponent(
+          pendingSession.sid
+        )}&by=receiver`,
+        { method: 'POST' }
+      ).catch(() => {});
+    }
+    setPendingSession(null);
+  }, [pendingSession, selfPin]);
 
   const stopDirectPcCast = useCallback((notifyServer = false) => {
     directCastActiveRef.current = false;
@@ -768,6 +880,10 @@ export default function App() {
     if (directCastTimerRef.current) {
       window.clearTimeout(directCastTimerRef.current);
       directCastTimerRef.current = null;
+    }
+    if (volSendTimerRef.current) {
+      window.clearTimeout(volSendTimerRef.current);
+      volSendTimerRef.current = null;
     }
     if (directCastProcessorRef.current) {
       try {
@@ -789,7 +905,9 @@ export default function App() {
     directCastTargetRef.current = null;
     if (notifyServer && target) {
       fetch(
-        `${target.base}/api/mirror/stop?pin=${encodeURIComponent(target.pin)}&by=sender`,
+        `${target.base}/api/mirror/stop?pin=${encodeURIComponent(
+          target.pin
+        )}&sid=${encodeURIComponent(senderSidRef.current)}&by=sender`,
         { method: 'POST' }
       ).catch(() => {});
     }
@@ -814,17 +932,88 @@ export default function App() {
     sendSignal({ type: 'room:leave' });
   }, [nativeCasting, sendSignal, stopDirectPcCast]);
 
+  const pushRemoteVolume = useCallback(
+    (vol: number, muted: boolean) => {
+      if (volSendTimerRef.current) window.clearTimeout(volSendTimerRef.current);
+      volSendTimerRef.current = window.setTimeout(() => {
+        sendSignal({ type: 'mirror:volume', volume: vol, muted });
+        const target = directCastTargetRef.current;
+        if (target) {
+          fetch(
+            `${target.base}/api/mirror/volume?pin=${encodeURIComponent(
+              target.pin
+            )}&volume=${vol}&muted=${muted ? '1' : '0'}`,
+            { method: 'POST' }
+          ).catch(() => {});
+        }
+      }, 60);
+    },
+    [sendSignal]
+  );
+
+  const handleSenderVolumeChange = (nextVol: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(nextVol)));
+    setSenderVolume(clamped);
+    senderVolumeRef.current = clamped;
+    try {
+      localStorage.setItem('aircast_sender_vol', String(clamped));
+    } catch {
+      // ignore
+    }
+    if (clamped > 0 && senderMuted) {
+      setSenderMuted(false);
+      senderMutedRef.current = false;
+      pushRemoteVolume(clamped, false);
+    } else {
+      pushRemoteVolume(clamped, senderMutedRef.current);
+    }
+  };
+
+  const handleSenderMuteToggle = () => {
+    setSenderMuted((prev) => {
+      const next = !prev;
+      senderMutedRef.current = next;
+      pushRemoteVolume(senderVolumeRef.current, next);
+      return next;
+    });
+  };
+
+  const enqueueSession = useCallback(
+    (nextSession: ReceiverSession) => {
+      setSessions((prev) => {
+        if (prev.length === 0) {
+          applySessionPrimary(nextSession);
+          setShowToolbar(true);
+          setShowHelp(false);
+          return [nextSession];
+        }
+        if (prev.some((s) => s.id === nextSession.id)) {
+          const updated = prev.map((s) => (s.id === nextSession.id ? { ...s, ...nextSession } : s));
+          if (prev[0]?.id === nextSession.id) applySessionPrimary(updated[0]);
+          return updated;
+        }
+        setPendingSession(nextSession);
+        return prev;
+      });
+    },
+    [applySessionPrimary]
+  );
+
   // Handle incoming WebSocket signaling for both sending and receiving
   useEffect(() => {
     if (!latestSignal) return;
 
-    // 1. Receiving native Android MJPEG video + PCM16 audio stream
+    // 1. Receiving native Android / PC MJPEG video + PCM16 audio stream
     if (latestSignal.type === 'mirror:started') {
       const senderLabel = latestSignal.senderName || 'Android Phone';
+      const sid = latestSignal.senderId || '';
       const streamPath =
-        latestSignal.streamUrl || `/api/mirror/stream?pin=${encodeURIComponent(selfPin)}`;
+        latestSignal.streamUrl ||
+        `/api/mirror/stream?pin=${encodeURIComponent(selfPin)}${
+          sid ? `&sid=${encodeURIComponent(sid)}` : ''
+        }`;
       const sep = streamPath.includes('?') ? '&' : '?';
-      setMjpegUrl(`${streamPath}${sep}t=${Date.now()}`);
+      const mjpegFull = `${streamPath}${sep}t=${Date.now()}`;
       if (latestSignal.audioUrl) {
         if (latestSignal.sampleRate || latestSignal.channels) {
           const nextMeta = {
@@ -834,20 +1023,16 @@ export default function App() {
           audioMetaRef.current = nextMeta;
           setAudioMeta(nextMeta);
         }
-        setAudioStreamUrl((prev) => prev || latestSignal.audioUrl || '');
       }
-      if (latestSignal.controlUrl) {
-        setRemoteControlUrl(latestSignal.controlUrl);
-        setTouchMode(deviceKind !== 'computer');
-      } else {
-        setRemoteControlUrl('');
-        setTouchMode(false);
-      }
-      setReceiveMode('mjpeg');
-      setReceiveFrom(senderLabel);
-      setShowToolbar(true);
-      setShowHelp(false);
-      setShowReceivePanel(false);
+      enqueueSession({
+        id: sid ? `mjpeg:${sid}` : `mjpeg:${senderLabel}`,
+        sid: sid || undefined,
+        mode: 'mjpeg',
+        senderName: senderLabel,
+        mjpegUrl: mjpegFull,
+        audioUrl: latestSignal.audioUrl || undefined,
+        controlUrl: latestSignal.controlUrl || undefined,
+      });
       return;
     }
 
@@ -869,14 +1054,41 @@ export default function App() {
       return;
     }
 
+    // Remote volume control from Device 1 (sender) -> Device 2 (receiver)
+    if (latestSignal.type === 'mirror:volume') {
+      if (typeof latestSignal.volume === 'number') {
+        const v = Math.max(0, Math.min(1, latestSignal.volume / 100));
+        setRemoteVolume(v);
+        remoteVolumeRef.current = v;
+        if (gainNodeRef.current) {
+          gainNodeRef.current.gain.value =
+            (typeof latestSignal.muted === 'boolean' ? latestSignal.muted : isMutedRef.current)
+              ? 0
+              : v;
+        }
+        if (receiveVideoRef.current) receiveVideoRef.current.volume = v;
+        if (dlnaVideoRef.current) dlnaVideoRef.current.volume = v;
+        if (dlnaAudioRef.current) dlnaAudioRef.current.volume = v;
+      }
+      if (typeof latestSignal.muted === 'boolean') {
+        setIsMuted(latestSignal.muted);
+      }
+      return;
+    }
+
     if (latestSignal.type === 'mirror:stopped') {
-      stopPcmAudio();
-      setMjpegUrl('');
-      setAudioStreamUrl('');
-      setRemoteControlUrl('');
-      setTouchMode(false);
-      setReceiveMode('idle');
-      setReceiveFrom('');
+      const sid = latestSignal.senderId;
+      if (sid) {
+        removeSessionById(`mjpeg:${sid}`);
+      } else {
+        stopPcmAudio();
+        setSessions((prev) => {
+          const remaining = prev.filter((s) => s.mode !== 'mjpeg');
+          if (remaining.length === 0) applySessionPrimary(null);
+          else applySessionPrimary(remaining[0]);
+          return remaining;
+        });
+      }
       return;
     }
 
@@ -887,22 +1099,17 @@ export default function App() {
       } catch {
         return;
       }
-      stopPcmAudio();
       const kind =
         latestSignal.mediaKind === 'image' || latestSignal.mediaKind === 'audio'
           ? latestSignal.mediaKind
           : 'video';
-      setMjpegUrl('');
-      setAudioStreamUrl('');
-      setRemoteControlUrl('');
-      setTouchMode(false);
-      setDlnaMediaKind(kind);
-      setDlnaUrl(latestSignal.url);
-      setReceiveFrom(latestSignal.title || latestSignal.senderName || 'DLNA');
-      setReceiveMode('dlna');
-      setShowToolbar(true);
-      setShowHelp(false);
-      setShowReceivePanel(false);
+      enqueueSession({
+        id: `dlna:${latestSignal.url}`,
+        mode: 'dlna',
+        senderName: latestSignal.title || latestSignal.senderName || 'DLNA',
+        dlnaUrl: latestSignal.url,
+        dlnaMediaKind: kind,
+      });
       return;
     }
 
@@ -914,15 +1121,20 @@ export default function App() {
         el?.play().catch(() => {});
       } else if (latestSignal.action === 'stop') {
         el?.pause();
-        setDlnaUrl('');
-        setReceiveMode('idle');
-        setReceiveFrom('');
+        setSessions((prev) => {
+          const remaining = prev.filter((s) => s.mode !== 'dlna');
+          if (remaining.length === 0) applySessionPrimary(null);
+          else applySessionPrimary(remaining[0]);
+          return remaining;
+        });
       }
       return;
     }
 
     if (latestSignal.type === 'dlna:volume' && typeof latestSignal.volume === 'number') {
       const v = Math.max(0, Math.min(1, latestSignal.volume / 100));
+      setRemoteVolume(v);
+      remoteVolumeRef.current = v;
       if (dlnaVideoRef.current) dlnaVideoRef.current.volume = v;
       if (dlnaAudioRef.current) dlnaAudioRef.current.volume = v;
       return;
@@ -933,23 +1145,24 @@ export default function App() {
       return;
     }
 
-    // 2. Receiving WebRTC Offer
+    // 2. Receiving WebRTC Offer (uses online STUN assist when online, pure local when offline)
     if (latestSignal.type === 'signal:offer' && latestSignal.payload) {
       const senderLabel = latestSignal.senderName || 'Device';
       (async () => {
         try {
           if (receivePcRef.current) receivePcRef.current.close();
-          const pc = new RTCPeerConnection(RTC_CONFIG);
+          const pc = new RTCPeerConnection(getRtcConfig(hasInternet));
           receivePcRef.current = pc;
 
           pc.ontrack = (event) => {
             if (event.streams[0]) {
               receiveStreamRef.current = event.streams[0];
               setReceiveStreamVersion((v) => v + 1);
-              setReceiveMode('webrtc');
-              setReceiveFrom(senderLabel);
-              setShowToolbar(true);
-              setShowHelp(false);
+              enqueueSession({
+                id: `webrtc:${senderLabel}`,
+                mode: 'webrtc',
+                senderName: senderLabel,
+              });
             }
           };
 
@@ -967,8 +1180,12 @@ export default function App() {
             ) {
               if (receivePcRef.current === pc) {
                 receiveStreamRef.current = null;
-                setReceiveMode('idle');
-                setReceiveFrom('');
+                setSessions((prev) => {
+                  const remaining = prev.filter((s) => s.mode !== 'webrtc');
+                  if (remaining.length === 0) applySessionPrimary(null);
+                  else applySessionPrimary(remaining[0]);
+                  return remaining;
+                });
               }
             }
           };
@@ -993,7 +1210,7 @@ export default function App() {
       (async () => {
         try {
           if (sendPcRef.current) sendPcRef.current.close();
-          const pc = new RTCPeerConnection(RTC_CONFIG);
+          const pc = new RTCPeerConnection(getRtcConfig(hasInternet));
           sendPcRef.current = pc;
           stream.getTracks().forEach((tr) => {
             if (tr.kind === 'video') {
@@ -1083,26 +1300,35 @@ export default function App() {
     latestSignal,
     selfPin,
     deviceName,
+    hasInternet,
     receiveMode,
     castState,
     sendSignal,
     stopCasting,
     stopReceiving,
     stopPcmAudio,
+    enqueueSession,
+    removeSessionById,
+    applySessionPrimary,
     showToast,
     t.stoppedMsg,
   ]);
 
-  // Keep mute state applied instantaneously via GainNode without tearing down audio stream
+  // Keep mute & remote volume applied instantaneously via GainNode without tearing down audio stream
   useEffect(() => {
     isMutedRef.current = isMuted;
+    remoteVolumeRef.current = remoteVolume;
+    const effective = isMuted ? 0 : remoteVolume;
     if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = isMuted ? 0 : 1;
+      gainNodeRef.current.gain.value = effective;
     }
+    if (receiveVideoRef.current) receiveVideoRef.current.volume = remoteVolume;
+    if (dlnaVideoRef.current) dlnaVideoRef.current.volume = remoteVolume;
+    if (dlnaAudioRef.current) dlnaAudioRef.current.volume = remoteVolume;
     if (!isMuted && audioCtxRef.current?.state === 'suspended') {
       audioCtxRef.current.resume().catch(() => {});
     }
-  }, [isMuted]);
+  }, [isMuted, remoteVolume]);
 
   // Sync audio buffer mode ref without tearing down active AudioContext
   useEffect(() => {
@@ -1130,7 +1356,7 @@ export default function App() {
 
     const ctx = new AudioContextCtor({ latencyHint: 'interactive' });
     const gainNode = ctx.createGain();
-    gainNode.gain.value = isMutedRef.current ? 0 : 1;
+    gainNode.gain.value = isMutedRef.current ? 0 : remoteVolumeRef.current;
     gainNode.connect(ctx.destination);
     audioCtxRef.current = ctx;
     gainNodeRef.current = gainNode;
@@ -1332,7 +1558,6 @@ export default function App() {
       setTargetName(label);
       setCastState('casting');
       setShowUsbPanel(false);
-      setShowReceivePanel(false);
       showToast(t.castPcStarted(label), 'success');
 
       const vTrack = stream.getVideoTracks()[0];
@@ -1345,7 +1570,9 @@ export default function App() {
       directCastVideoRef.current = video;
       await video.play();
 
-      // Smooth non-dropping FIFO audio sender (eliminates choppy audio cutouts!)
+      const sidParam = `&sid=${encodeURIComponent(senderSidRef.current)}`;
+
+      // Smooth non-dropping FIFO audio sender scaled live by Device 1 volume slider
       const audioTracks = stream.getAudioTracks();
       if (audioTracks.length > 0) {
         try {
@@ -1363,7 +1590,7 @@ export default function App() {
             const sr = ctx.sampleRate || 48000;
             const audioUrl = `${cleanBase}/api/mirror/audio?pin=${encodeURIComponent(
               pin
-            )}&sr=${sr}&ch=${outChannels}`;
+            )}${sidParam}&sr=${sr}&ch=${outChannels}`;
             directCastAudioQueueRef.current = [];
             let audioSending = false;
 
@@ -1400,20 +1627,21 @@ export default function App() {
             proc.onaudioprocess = (ev) => {
               if (!directCastActiveRef.current) return;
               const frames = ev.inputBuffer.length;
+              const gain = senderMutedRef.current ? 0 : senderVolumeRef.current / 100;
               const pcm = new Int16Array(frames * outChannels);
               if (outChannels === 2 && ev.inputBuffer.numberOfChannels >= 2) {
                 const l = ev.inputBuffer.getChannelData(0);
                 const r = ev.inputBuffer.getChannelData(1);
                 for (let i = 0; i < frames; i++) {
-                  const sl = Math.max(-1, Math.min(1, l[i]));
-                  const srS = Math.max(-1, Math.min(1, r[i]));
+                  const sl = Math.max(-1, Math.min(1, l[i] * gain));
+                  const srS = Math.max(-1, Math.min(1, r[i] * gain));
                   pcm[i * 2] = sl < 0 ? sl * 0x8000 : sl * 0x7fff;
                   pcm[i * 2 + 1] = srS < 0 ? srS * 0x8000 : srS * 0x7fff;
                 }
               } else {
                 const m = ev.inputBuffer.getChannelData(0);
                 for (let i = 0; i < frames; i++) {
-                  const s = Math.max(-1, Math.min(1, m[i]));
+                  const s = Math.max(-1, Math.min(1, m[i] * gain));
                   if (outChannels === 2) {
                     const v = s < 0 ? s * 0x8000 : s * 0x7fff;
                     pcm[i * 2] = v;
@@ -1424,7 +1652,6 @@ export default function App() {
                 }
               }
               const q = directCastAudioQueueRef.current;
-              // Cap queue at ~10 chunks (~450ms) so audio never lags behind video
               if (q.length >= 10) q.shift();
               q.push(pcm.buffer);
               void drainAudioQueue();
@@ -1450,7 +1677,7 @@ export default function App() {
       const ctrlParam = ctrlUrl ? `&ctrl=${encodeURIComponent(ctrlUrl)}` : '';
       const frameUrl = `${cleanBase}/api/mirror/frame?pin=${encodeURIComponent(
         pin
-      )}&name=${encodeURIComponent(deviceName)}${ctrlParam}`;
+      )}${sidParam}&name=${encodeURIComponent(deviceName)}${ctrlParam}`;
       let failures = 0;
       let encoding = false;
       let uploading = false;
@@ -1636,8 +1863,6 @@ export default function App() {
         setCastState('idle');
         setTargetName('');
         showToast(t.unsupportedCast, 'warning');
-      } else {
-        setShowReceivePanel(false);
       }
       return;
     }
@@ -1678,98 +1903,6 @@ export default function App() {
       setDeviceName(saved);
       showToast(saved, 'success');
     }
-  };
-
-  const handleDownloadApkZip = async () => {
-    setDownloadingZip(true);
-    try {
-      const res = await fetch('/api/download/android-tv-project', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          appName: 'AirCast TV Offline',
-          packageId: 'com.aircast.tv.offline',
-          orientation: 'fullSensor',
-          keepScreenOn: true,
-          allowCleartextLan: true,
-          defaultReceiverMode: true,
-        }),
-      });
-      if (!res.ok) throw new Error('download failed');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'AirCast-TV-Offline-APK-Project.zip';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch {
-      showToast('Download failed', 'error');
-    } finally {
-      setDownloadingZip(false);
-    }
-  };
-
-  const handleDownloadUsbLauncher = async () => {
-    setDownloadingUsbZip(true);
-    try {
-      // Inside Android phone/tablet APK -> save bundled ZIP straight to Downloads folder (works 100% offline!)
-      if (window.AndroidTVBridge?.savePcUsbLauncherToDownloads) {
-        const ok = window.AndroidTVBridge.savePcUsbLauncherToDownloads();
-        showToast(ok ? t.savedDownloads : 'Download failed', ok ? 'success' : 'error');
-        return;
-      }
-
-      const originParam = encodeURIComponent(window.location.origin);
-      const res = await fetch(`/api/download/desktop-usb-launcher?origin=${originParam}`);
-      if (!res.ok) throw new Error('download failed');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'AirCast-PC-USB-Launcher.zip';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast('AirCast-PC-USB-Launcher.zip', 'success');
-    } catch {
-      showToast('Download failed', 'error');
-    } finally {
-      setDownloadingUsbZip(false);
-    }
-  };
-
-  const handleInstallDesktopOrBrowser = async () => {
-    if (isInstalled) {
-      showToast(t.alreadyInstalled, 'success');
-      return;
-    }
-    if (isInstallable) {
-      const ok = await install();
-      if (ok) showToast(t.alreadyInstalled, 'success');
-      return;
-    }
-    if (isIOS) {
-      showToast(t.iosInstallHint, 'info');
-      return;
-    }
-    setShowUsbPanel(true);
-    showToast(t.pcGuideToast, 'info');
-  };
-
-  const handleOpenMiracast = async () => {
-    if (typeof window !== 'undefined' && window.AndroidTVBridge?.openSystemCastSettings) {
-      const ok = window.AndroidTVBridge.openSystemCastSettings();
-      if (ok) return;
-    }
-    if (typeof window !== 'undefined' && window.AirCastDesktop?.openWirelessDisplay) {
-      const ok = await window.AirCastDesktop.openWirelessDisplay();
-      if (ok) return;
-    }
-    setShowMiracastPanel(true);
   };
 
   const handleLoadBluetoothDevices = useCallback(async () => {
@@ -1816,28 +1949,6 @@ export default function App() {
       // user cancelled or unavailable
     } finally {
       setBtBusy(false);
-    }
-  };
-
-  const handleCopyText = async (key: string, value: string) => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = value;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      }
-      setCopiedKey(key);
-      showToast(t.copiedMsg, 'success');
-      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 1800);
-    } catch {
-      showToast(value, 'info');
     }
   };
 
@@ -1911,7 +2022,6 @@ export default function App() {
       if (started) {
         setTargetName(target.name);
         setCastState('connecting');
-        setShowReceivePanel(false);
       } else {
         showToast(t.unsupportedCast, 'warning');
       }
@@ -2138,24 +2248,18 @@ export default function App() {
       if (e.key === 'Escape') {
         if (document.fullscreenElement) {
           document.exitFullscreen?.().catch(() => {});
+        } else if (pendingSession) {
+          dismissIncomingSession();
         } else if (showBluetoothPanel) {
           setShowBluetoothPanel(false);
-        } else if (showMiracastPanel) {
-          setShowMiracastPanel(false);
-        } else if (showReceivePanel) {
-          setShowReceivePanel(false);
         } else if (showUsbPanel) {
           setShowUsbPanel(false);
         } else if (showHelp) {
           setShowHelp(false);
-        } else if (receiveMode !== 'idle') {
+        } else if (sessions.length > 0) {
           stopReceiving();
         }
-      } else if (!inInput && (e.key === 'r' || e.key === 'R')) {
-        e.preventDefault();
-        setDraftName(deviceName);
-        setShowReceivePanel((prev) => !prev);
-      } else if (receiveMode !== 'idle' && !inInput) {
+      } else if (sessions.length > 0 && !inInput) {
         if (e.key === 'h' || e.key === 'H' || e.key === 'ContextMenu') {
           e.preventDefault();
           setShowToolbar((prev) => {
@@ -2186,7 +2290,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showHelp, showUsbPanel, showReceivePanel, showMiracastPanel, showBluetoothPanel, deviceName, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
+  }, [showHelp, showUsbPanel, showBluetoothPanel, pendingSession, sessions.length, showToolbar, stopReceiving, dismissIncomingSession, revealToolbar, adjustZoom, resetDisplay]);
 
   useEffect(() => {
     return () => {
@@ -2209,9 +2313,16 @@ export default function App() {
     }
   }, [receiveMode, receiveStreamVersion]);
 
-  const isReceiving = receiveMode !== 'idle';
+  const isReceiving = sessions.length > 0;
   const isCasting = castState === 'casting' || nativeCasting;
   const isConnecting = castState === 'connecting';
+
+  const gridClass =
+    sessions.length <= 1
+      ? 'ac-stage-grid ac-stage-grid-1'
+      : sessions.length === 2
+      ? 'ac-stage-grid ac-stage-grid-2'
+      : 'ac-stage-grid ac-stage-grid-3';
 
   const mediaFitClass =
     displayMode === 'cover'
@@ -2228,6 +2339,11 @@ export default function App() {
     ? t.foundMany(devices.length)
     : t.searching;
 
+  const activeLabelText =
+    sessions.length > 1
+      ? t.splitCount(sessions.length)
+      : t.receivingFrom(receiveFrom || sessions[0]?.senderName || '');
+
   return (
     <div className="ac-page">
       {/* Subtle Top Toast */}
@@ -2237,7 +2353,7 @@ export default function App() {
         </div>
       )}
 
-      {/* True Full-Viewport Receiver Screen (ONLY mounted while receiving) */}
+      {/* True Full-Viewport Receiver Screen (supports single or multi-device split-screen) */}
       {isReceiving && (
         <div
           ref={stageRef}
@@ -2251,151 +2367,171 @@ export default function App() {
           }}
           className="ac-stage"
         >
-          {receiveMode === 'mjpeg' && mjpegUrl && (
-            <img
-              ref={receiveImgRef}
-              src={mjpegUrl}
-              alt={receiveFrom}
-              draggable={false}
-              className={`ac-media ${mediaFitClass} ${remoteControlUrl && touchMode ? 'ac-media-touch' : ''}`}
-              style={{
-                transform: `scale(${displayZoom})`,
-                WebkitTransform: `scale(${displayZoom})`,
-              }}
-              onClick={(e) => {
-                if (remoteControlUrl && touchMode) e.stopPropagation();
-              }}
-              onTouchStart={(e) => {
-                if (!remoteControlUrl || !touchMode) return;
-                e.stopPropagation();
-                if (e.touches.length === 2) {
-                  touchStateRef.current.twoFinger = true;
-                  touchStateRef.current.lastScrollY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-                  return;
-                }
-                const pt = e.touches[0];
-                if (!pt) return;
-                const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
-                if (!norm) return;
-                touchStateRef.current.down = true;
-                touchStateRef.current.moved = false;
-                touchStateRef.current.twoFinger = false;
-                touchStateRef.current.startX = pt.clientX;
-                touchStateRef.current.startY = pt.clientY;
-                sendRemoteInput({ action: 'down', nx: norm.nx, ny: norm.ny });
-              }}
-              onTouchMove={(e) => {
-                if (!remoteControlUrl || !touchMode) return;
-                e.stopPropagation();
-                if (e.touches.length === 2) {
-                  const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-                  const dy = (midY - touchStateRef.current.lastScrollY) * 6;
-                  touchStateRef.current.lastScrollY = midY;
-                  if (Math.abs(dy) >= 12) sendRemoteInput({ action: 'scroll', dy });
-                  return;
-                }
-                const pt = e.touches[0];
-                if (!pt || !touchStateRef.current.down) return;
-                const now = Date.now();
-                if (now - touchStateRef.current.lastMoveAt < 28) return;
-                touchStateRef.current.lastMoveAt = now;
-                if (
-                  Math.abs(pt.clientX - touchStateRef.current.startX) > 6 ||
-                  Math.abs(pt.clientY - touchStateRef.current.startY) > 6
-                ) {
-                  touchStateRef.current.moved = true;
-                }
-                const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
-                if (norm) sendRemoteInput({ action: 'move', nx: norm.nx, ny: norm.ny });
-              }}
-              onTouchEnd={(e) => {
-                if (!remoteControlUrl || !touchMode) return;
-                e.stopPropagation();
-                if (touchStateRef.current.twoFinger) {
-                  if (e.touches.length === 0) touchStateRef.current.twoFinger = false;
-                  return;
-                }
-                const pt = e.changedTouches[0];
-                if (!pt) return;
-                const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
-                touchStateRef.current.down = false;
-                if (!norm) return;
-                const now = Date.now();
-                if (!touchStateRef.current.moved && now - touchStateRef.current.lastTapAt < 320) {
-                  sendRemoteInput({ action: 'up', nx: norm.nx, ny: norm.ny });
-                  sendRemoteInput({ action: 'dblclick', nx: norm.nx, ny: norm.ny });
-                  touchStateRef.current.lastTapAt = 0;
-                } else {
-                  sendRemoteInput({ action: 'up', nx: norm.nx, ny: norm.ny });
-                  if (!touchStateRef.current.moved) touchStateRef.current.lastTapAt = now;
-                }
-              }}
-              onContextMenu={(e) => {
-                if (!remoteControlUrl || !touchMode) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const norm = mapTouchToNormalized(e.clientX, e.clientY);
-                if (norm) sendRemoteInput({ action: 'rightclick', nx: norm.nx, ny: norm.ny });
-              }}
-            />
-          )}
+          <div className={gridClass}>
+            {sessions.map((sess, idx) => (
+              <div key={sess.id} className="ac-stage-tile">
+                {sessions.length > 1 && (
+                  <div className="ac-stage-tile-bar" onClick={(e) => e.stopPropagation()}>
+                    <span className="ac-stage-tile-label">{sess.senderName}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeSessionById(sess.id)}
+                      aria-label={t.disconnect}
+                      className="ac-stage-tile-close"
+                    >
+                      <X className="ac-icon-sm" />
+                    </button>
+                  </div>
+                )}
 
-          {receiveMode === 'webrtc' && (
-            <video
-              ref={receiveVideoRef}
-              autoPlay
-              playsInline
-              muted={isMuted}
-              className={`ac-media ${mediaFitClass}`}
-              style={{
-                transform: `scale(${displayZoom})`,
-                WebkitTransform: `scale(${displayZoom})`,
-              }}
-            />
-          )}
+                {sess.mode === 'mjpeg' && sess.mjpegUrl && (
+                  <img
+                    ref={idx === 0 ? receiveImgRef : undefined}
+                    src={sess.mjpegUrl}
+                    alt={sess.senderName}
+                    draggable={false}
+                    className={`ac-media ${mediaFitClass} ${idx === 0 && sess.controlUrl && touchMode ? 'ac-media-touch' : ''}`}
+                    style={{
+                      transform: `scale(${displayZoom})`,
+                      WebkitTransform: `scale(${displayZoom})`,
+                    }}
+                    onClick={(e) => {
+                      if (idx === 0 && sess.controlUrl && touchMode) e.stopPropagation();
+                    }}
+                    onTouchStart={(e) => {
+                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      e.stopPropagation();
+                      if (e.touches.length === 2) {
+                        touchStateRef.current.twoFinger = true;
+                        touchStateRef.current.lastScrollY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                        return;
+                      }
+                      const pt = e.touches[0];
+                      if (!pt) return;
+                      const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
+                      if (!norm) return;
+                      touchStateRef.current.down = true;
+                      touchStateRef.current.moved = false;
+                      touchStateRef.current.twoFinger = false;
+                      touchStateRef.current.startX = pt.clientX;
+                      touchStateRef.current.startY = pt.clientY;
+                      sendRemoteInput({ action: 'down', nx: norm.nx, ny: norm.ny });
+                    }}
+                    onTouchMove={(e) => {
+                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      e.stopPropagation();
+                      if (e.touches.length === 2) {
+                        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                        const dy = (midY - touchStateRef.current.lastScrollY) * 6;
+                        touchStateRef.current.lastScrollY = midY;
+                        if (Math.abs(dy) >= 12) sendRemoteInput({ action: 'scroll', dy });
+                        return;
+                      }
+                      const pt = e.touches[0];
+                      if (!pt || !touchStateRef.current.down) return;
+                      const now = Date.now();
+                      if (now - touchStateRef.current.lastMoveAt < 28) return;
+                      touchStateRef.current.lastMoveAt = now;
+                      if (
+                        Math.abs(pt.clientX - touchStateRef.current.startX) > 6 ||
+                        Math.abs(pt.clientY - touchStateRef.current.startY) > 6
+                      ) {
+                        touchStateRef.current.moved = true;
+                      }
+                      const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
+                      if (norm) sendRemoteInput({ action: 'move', nx: norm.nx, ny: norm.ny });
+                    }}
+                    onTouchEnd={(e) => {
+                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      e.stopPropagation();
+                      if (touchStateRef.current.twoFinger) {
+                        if (e.touches.length === 0) touchStateRef.current.twoFinger = false;
+                        return;
+                      }
+                      const pt = e.changedTouches[0];
+                      if (!pt) return;
+                      const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
+                      touchStateRef.current.down = false;
+                      if (!norm) return;
+                      const now = Date.now();
+                      if (!touchStateRef.current.moved && now - touchStateRef.current.lastTapAt < 320) {
+                        sendRemoteInput({ action: 'up', nx: norm.nx, ny: norm.ny });
+                        sendRemoteInput({ action: 'dblclick', nx: norm.nx, ny: norm.ny });
+                        touchStateRef.current.lastTapAt = 0;
+                      } else {
+                        sendRemoteInput({ action: 'up', nx: norm.nx, ny: norm.ny });
+                        if (!touchStateRef.current.moved) touchStateRef.current.lastTapAt = now;
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const norm = mapTouchToNormalized(e.clientX, e.clientY);
+                      if (norm) sendRemoteInput({ action: 'rightclick', nx: norm.nx, ny: norm.ny });
+                    }}
+                  />
+                )}
 
-          {receiveMode === 'dlna' && dlnaUrl && dlnaMediaKind === 'video' && (
-            <video
-              ref={dlnaVideoRef}
-              src={dlnaUrl}
-              autoPlay
-              controls
-              playsInline
-              muted={isMuted}
-              className={`ac-media ${mediaFitClass}`}
-              style={{
-                transform: `scale(${displayZoom})`,
-                WebkitTransform: `scale(${displayZoom})`,
-              }}
-            />
-          )}
+                {sess.mode === 'webrtc' && (
+                  <video
+                    ref={receiveVideoRef}
+                    autoPlay
+                    playsInline
+                    muted={isMuted}
+                    className={`ac-media ${mediaFitClass}`}
+                    style={{
+                      transform: `scale(${displayZoom})`,
+                      WebkitTransform: `scale(${displayZoom})`,
+                    }}
+                  />
+                )}
 
-          {receiveMode === 'dlna' && dlnaUrl && dlnaMediaKind === 'image' && (
-            <img
-              src={dlnaUrl}
-              alt={receiveFrom}
-              draggable={false}
-              className={`ac-media ${mediaFitClass}`}
-              style={{
-                transform: `scale(${displayZoom})`,
-                WebkitTransform: `scale(${displayZoom})`,
-              }}
-            />
-          )}
+                {sess.mode === 'dlna' && sess.dlnaUrl && sess.dlnaMediaKind === 'video' && (
+                  <video
+                    ref={dlnaVideoRef}
+                    src={sess.dlnaUrl}
+                    autoPlay
+                    controls
+                    playsInline
+                    muted={isMuted}
+                    className={`ac-media ${mediaFitClass}`}
+                    style={{
+                      transform: `scale(${displayZoom})`,
+                      WebkitTransform: `scale(${displayZoom})`,
+                    }}
+                  />
+                )}
 
-          {receiveMode === 'dlna' && dlnaUrl && dlnaMediaKind === 'audio' && (
-            <div className="ac-dlna-audio-card" onClick={(e) => e.stopPropagation()}>
-              <p className="ac-dlna-audio-title">{receiveFrom}</p>
-              <audio
-                ref={dlnaAudioRef}
-                src={dlnaUrl}
-                autoPlay
-                controls
-                muted={isMuted}
-                className="ac-dlna-audio-el"
-              />
-            </div>
-          )}
+                {sess.mode === 'dlna' && sess.dlnaUrl && sess.dlnaMediaKind === 'image' && (
+                  <img
+                    src={sess.dlnaUrl}
+                    alt={sess.senderName}
+                    draggable={false}
+                    className={`ac-media ${mediaFitClass}`}
+                    style={{
+                      transform: `scale(${displayZoom})`,
+                      WebkitTransform: `scale(${displayZoom})`,
+                    }}
+                  />
+                )}
+
+                {sess.mode === 'dlna' && sess.dlnaUrl && sess.dlnaMediaKind === 'audio' && (
+                  <div className="ac-dlna-audio-card" onClick={(e) => e.stopPropagation()}>
+                    <p className="ac-dlna-audio-title">{sess.senderName}</p>
+                    <audio
+                      ref={dlnaAudioRef}
+                      src={sess.dlnaUrl}
+                      autoPlay
+                      controls
+                      muted={isMuted}
+                      className="ac-dlna-audio-el"
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
 
           {/* Subtle Corner Show-Bar Button when toolbar is hidden */}
           {!showToolbar && (
@@ -2419,7 +2555,7 @@ export default function App() {
             <div onClick={(e) => e.stopPropagation()} className="ac-toolbar">
               <span className="ac-tool-label">
                 <span className="ac-dot-live" />
-                <span className="ac-tool-label-text">{t.receivingFrom(receiveFrom)}</span>
+                <span className="ac-tool-label-text">{activeLabelText}</span>
               </span>
 
               <button
@@ -2526,19 +2662,6 @@ export default function App() {
               </button>
 
               <button
-                type="button"
-                onClick={() => {
-                  setDraftName(deviceName);
-                  setShowReceivePanel(true);
-                }}
-                aria-label={t.receiveModeBtn}
-                title={t.receiveModeBtn}
-                className="ac-tool-btn"
-              >
-                <Radio className="ac-icon-sm ac-icon-emerald" />
-              </button>
-
-              <button
                 ref={hideBtnRef}
                 type="button"
                 onClick={hideToolbar}
@@ -2564,11 +2687,22 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Wireless Projection Sheet (matches the calm, ultra-simple screenshot) */}
+      {/* Main Screen Projection Sheet — ultra-clean, calm, zero download clutter */}
       {!isReceiving && (
         <main className="ac-sheet">
           <div className="ac-header">
-            <h1 className="ac-title">{t.title}</h1>
+            <div className="ac-header-left">
+              <h1 className="ac-title">{t.title}</h1>
+              <div className="ac-self-sub">
+                <span className="ac-self-name">{deviceName}</span>
+                <span
+                  className={`ac-net-pill ${hasInternet ? 'ac-net-pill-on' : 'ac-net-pill-off'}`}
+                >
+                  <span className="ac-net-dot" />
+                  {hasInternet ? t.netOnline : t.netOffline}
+                </span>
+              </div>
+            </div>
             {isCasting ? (
               <span className="ac-dot-live" />
             ) : (
@@ -2580,6 +2714,37 @@ export default function App() {
             <p className="ac-status">{statusText}</p>
             <p className="ac-hint">{t.hint}</p>
           </div>
+
+          {/* Sender volume control routed live to Device 2 */}
+          {isCasting && (
+            <div className="ac-sender-audio-bar" aria-label={t.senderVolLabel}>
+              <button
+                type="button"
+                onClick={handleSenderMuteToggle}
+                aria-label={senderMuted ? t.unmutedMsg : t.mutedMsg}
+                title={senderMuted ? t.unmutedMsg : t.mutedMsg}
+                className="ac-vol-btn"
+              >
+                {senderMuted || senderVolume === 0 ? (
+                  <VolumeX className="ac-icon-sm ac-icon-rose" />
+                ) : (
+                  <Volume2 className="ac-icon-sm ac-icon-sky" />
+                )}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={senderMuted ? 0 : senderVolume}
+                aria-label={t.senderVolLabel}
+                onChange={(e) => handleSenderVolumeChange(Number(e.target.value))}
+                className="ac-vol-slider"
+              />
+              <span className="ac-vol-pct">
+                {senderMuted ? '0%' : `${senderVolume}%`}
+              </span>
+            </div>
+          )}
 
           {devices.length > 0 && (
             <div className="ac-device-list">
@@ -2613,7 +2778,28 @@ export default function App() {
             </div>
           )}
 
-          <div className="ac-actions">
+          <div className="ac-quick-row">
+            <button
+              type="button"
+              onClick={handleOpenBluetoothPanel}
+              className="ac-quick-btn ac-quick-btn-bt"
+            >
+              <Bluetooth className="ac-icon-sm" />
+              <span className="ac-tool-mode-text">{t.bluetoothBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowUsbPanel(true)}
+              className={`ac-quick-btn ${usbConnected ? 'ac-quick-btn-active' : ''}`}
+            >
+              <Usb className="ac-icon-sm" />
+              <span className="ac-tool-mode-text">
+                {usbConnected ? usbDeviceName || 'USB' : t.usbBtn}
+              </span>
+            </button>
+          </div>
+
+          <div className="ac-actions ac-actions-spaced">
             <button
               type="button"
               onClick={handleCancelOrStop}
@@ -2631,86 +2817,6 @@ export default function App() {
             >
               {t.help}
             </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setDraftName(deviceName);
-              setShowReceivePanel(true);
-            }}
-            className="ac-receive-btn"
-          >
-            <span className="ac-dot-pulse" />
-            <span className="ac-btn-text-gap">{t.receiveModeBtn}</span>
-            <span className="ac-receive-btn-name">{deviceName}</span>
-          </button>
-
-          <div className="ac-quick-row">
-            <button
-              type="button"
-              onClick={() => void handleOpenMiracast()}
-              className="ac-quick-btn ac-quick-btn-miracast"
-            >
-              <Cast className="ac-icon-sm ac-icon-sky" />
-              <span className="ac-tool-mode-text">{t.miracastBtn}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenBluetoothPanel}
-              className="ac-quick-btn ac-quick-btn-bt"
-            >
-              <Bluetooth className="ac-icon-sm" />
-              <span className="ac-tool-mode-text">{t.bluetoothBtn}</span>
-            </button>
-          </div>
-
-          <div className="ac-quick-row">
-            <button
-              type="button"
-              onClick={() => setShowUsbPanel(true)}
-              className={`ac-quick-btn ${usbConnected ? 'ac-quick-btn-active' : ''}`}
-            >
-              <Usb className="ac-icon-sm" />
-              <span className="ac-tool-mode-text">
-                {usbConnected ? usbDeviceName || 'USB' : t.usbBtn}
-              </span>
-            </button>
-            {isAndroidApp ? (
-              <button
-                type="button"
-                onClick={handleDownloadUsbLauncher}
-                disabled={downloadingUsbZip}
-                className="ac-quick-btn"
-              >
-                <Download className="ac-icon-sm ac-icon-sky" />
-                <span className="ac-tool-mode-text">
-                  {downloadingUsbZip ? '...' : t.pcZipShort}
-                </span>
-              </button>
-            ) : isDesktopApp ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftName(deviceName);
-                  setShowHelp(true);
-                }}
-                className="ac-quick-btn"
-              >
-                <Laptop className="ac-icon-sm ac-icon-sky" />
-                <span className="ac-tool-mode-text">Windows EXE</span>
-              </button>
-            ) : (
-              <a
-                href={pcExeDownloadUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="ac-quick-btn"
-              >
-                <Download className="ac-icon-sm ac-icon-sky" />
-                <span className="ac-tool-mode-text">{t.exeShort}</span>
-              </a>
-            )}
           </div>
         </main>
       )}
@@ -2911,291 +3017,7 @@ export default function App() {
                   <span className="ac-btn-text-gap">{t.createShortcut}</span>
                 </button>
               )}
-
-              {!isAndroidApp && !isDesktopApp && (
-                <a
-                  href={pcExeDownloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ac-save-btn ac-primary-btn-full ac-link-btn"
-                >
-                  <Download className="ac-icon-sm" />
-                  <span className="ac-btn-text-gap">{t.downloadExe}</span>
-                </a>
-              )}
-
-              {!isAndroidApp && !isDesktopApp && !isInstalled && (
-                <button
-                  type="button"
-                  onClick={handleInstallDesktopOrBrowser}
-                  className="ac-sec-btn"
-                >
-                  <MonitorDown className="ac-icon-sm ac-icon-sky" />
-                  <span className="ac-btn-text-gap">{t.pcInstallBtn}</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={handleDownloadUsbLauncher}
-                disabled={downloadingUsbZip}
-                className="ac-sec-btn ac-sec-btn-muted"
-              >
-                <Download className="ac-icon-sm ac-icon-sky" />
-                <span className="ac-btn-text-gap">
-                  {downloadingUsbZip ? '...' : t.usbDownloadLauncher}
-                </span>
-              </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Receive / Wait-for-Cast Mode Panel */}
-      {showReceivePanel && (
-        <div
-          className="ac-help-backdrop"
-          onClick={() => setShowReceivePanel(false)}
-        >
-          <div
-            className="ac-help-card ac-help-card-scroll"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="ac-help-header">
-              <h2 className="ac-help-title">{t.receiveModeTitle}</h2>
-              <button
-                type="button"
-                onClick={() => setShowReceivePanel(false)}
-                aria-label={t.close}
-                className="ac-close-btn"
-              >
-                <X className="ac-icon-sm" />
-              </button>
-            </div>
-
-            <div className="ac-receive-banner">
-              <div className="ac-receive-status">
-                <span className="ac-dot-pulse" />
-                <span className="ac-receive-status-text">{t.waitingExternal}</span>
-              </div>
-              <p className="ac-receive-device-name">{deviceName}</p>
-              <p className="ac-receive-caption">{t.showToExternal}</p>
-            </div>
-
-            <div>
-              <label htmlFor="receive-device-name-input" className="ac-field-label">
-                {t.thisDevice}
-              </label>
-              <div className="ac-name-row">
-                <input
-                  id="receive-device-name-input"
-                  type="text"
-                  value={draftName}
-                  maxLength={40}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleSaveName();
-                  }}
-                  className="ac-input"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveName}
-                  className="ac-save-btn"
-                >
-                  <Check className="ac-icon-sm" />
-                  <span className="ac-tool-mode-text">{t.save}</span>
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <span className="ac-field-label">{t.pairingPin}</span>
-              <div className="ac-copy-row">
-                <span className="ac-copy-value ac-copy-pin tabular-nums">{selfPin}</span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyText('pin', selfPin)}
-                  className="ac-copy-btn"
-                >
-                  {copiedKey === 'pin' ? (
-                    <Check className="ac-icon-sm ac-icon-emerald" />
-                  ) : (
-                    <Copy className="ac-icon-sm" />
-                  )}
-                  <span className="ac-tool-mode-text">
-                    {copiedKey === 'pin' ? t.copiedMsg : t.copyBtn}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {(() => {
-              const bridgeIp = window.AndroidTVBridge?.getLocalIpAddress?.() || '';
-              const bridgePort =
-                window.AndroidTVBridge?.getLocalServerPort?.() || networkInfo?.port || 3000;
-              const urls: string[] = [];
-              if (
-                networkInfo?.ips &&
-                networkInfo.ips.length > 0 &&
-                !window.location.hostname.includes('.run.app')
-              ) {
-                for (const ip of networkInfo.ips) {
-                  const u = `http://${ip}:${bridgePort}`;
-                  if (!urls.includes(u)) urls.push(u);
-                }
-              }
-              if (bridgeIp) {
-                const u = `http://${bridgeIp}:${bridgePort}`;
-                if (!urls.includes(u)) urls.unshift(u);
-              }
-              if (
-                urls.length === 0 &&
-                networkInfo?.primaryOrigin &&
-                !networkInfo.primaryOrigin.includes('.run.app')
-              ) {
-                urls.push(networkInfo.primaryOrigin);
-              }
-              if (urls.length === 0) return null;
-              return (
-                <div>
-                  <span className="ac-field-label">{t.localAddress}</span>
-                  {urls.map((url) => (
-                    <div key={url} className="ac-copy-row">
-                      <span className="ac-copy-value tabular-nums">{url}</span>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyText(url, url)}
-                        className="ac-copy-btn"
-                      >
-                        {copiedKey === url ? (
-                          <Check className="ac-icon-sm ac-icon-emerald" />
-                        ) : (
-                          <Copy className="ac-icon-sm" />
-                        )}
-                        <span className="ac-tool-mode-text">
-                          {copiedKey === url ? t.copiedMsg : t.copyBtn}
-                        </span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
-
-            <div className="ac-sd-section">
-              <span className="ac-field-label">{t.audioBufferLabel}</span>
-              <div className="ac-sd-row">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAudioBufferMode('smooth');
-                    try {
-                      localStorage.setItem('aircast_audio_buf', 'smooth');
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className={`ac-sd-chip ${audioBufferMode === 'smooth' ? 'ac-sd-chip-on' : ''}`}
-                >
-                  {t.audioSmooth}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAudioBufferMode('low');
-                    try {
-                      localStorage.setItem('aircast_audio_buf', 'low');
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className={`ac-sd-chip ${audioBufferMode === 'low' ? 'ac-sd-chip-on' : ''}`}
-                >
-                  {t.audioLowLatency}
-                </button>
-              </div>
-            </div>
-
-            {(typeof window !== 'undefined' &&
-              (window.AndroidTVBridge?.openSystemCastSettings ||
-                window.AirCastDesktop?.openWirelessDisplay)) && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.AndroidTVBridge?.openSystemCastSettings) {
-                    window.AndroidTVBridge.openSystemCastSettings();
-                  } else if (window.AirCastDesktop?.openWirelessDisplay) {
-                    void window.AirCastDesktop.openWirelessDisplay();
-                  }
-                }}
-                className="ac-sec-btn"
-              >
-                <ExternalLink className="ac-icon-sm ac-icon-emerald" />
-                <span className="ac-btn-text-gap">{t.miracastBtn}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowReceivePanel(false);
-                setShowUsbPanel(true);
-              }}
-              className="ac-sec-btn"
-            >
-              <Usb className="ac-icon-sm ac-icon-sky" />
-              <span className="ac-btn-text-gap">{t.usbBtn}</span>
-            </button>
-
-            <p className="ac-receive-note">
-              {(isAndroidApp || isDesktopApp) ? `${t.dlnaReadyLabel}. ` : ''}
-              {t.receiveHint}
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Standalone Miracast Modal */}
-      {showMiracastPanel && (
-        <div
-          className="ac-help-backdrop"
-          onClick={() => setShowMiracastPanel(false)}
-        >
-          <div
-            className="ac-help-card"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="ac-help-header">
-              <h2 className="ac-help-title">{t.miracastTitle}</h2>
-              <button
-                type="button"
-                onClick={() => setShowMiracastPanel(false)}
-                aria-label={t.close}
-                className="ac-close-btn"
-              >
-                <X className="ac-icon-sm" />
-              </button>
-            </div>
-
-            <div className="ac-usb-steps">
-              <div className="ac-usb-step-gap">{t.miracastStep1}</div>
-              <div>{t.miracastStep2}</div>
-            </div>
-
-            <p className="ac-receive-note">{t.miracastBrowserHint}</p>
-
-            {(window.AndroidTVBridge?.openSystemCastSettings ||
-              window.AirCastDesktop?.openWirelessDisplay) && (
-              <button
-                type="button"
-                onClick={() => void handleOpenMiracast()}
-                className="ac-sec-btn"
-              >
-                <Cast className="ac-icon-sm ac-icon-sky" />
-                <span className="ac-btn-text-gap">{t.miracastOpenBtn}</span>
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -3280,7 +3102,7 @@ export default function App() {
               </button>
             )}
 
-            <p className="ac-receive-note">{t.bluetoothNote}</p>
+            <p className="ac-note-text">{t.bluetoothNote}</p>
           </div>
         </div>
       )}
@@ -3336,38 +3158,50 @@ export default function App() {
               </div>
             </div>
 
-            <div>
-              {typeof window !== 'undefined' && window.AndroidTVBridge?.openSystemCastSettings && (
+            <div className="ac-sd-section">
+              <span className="ac-field-label">{t.audioBufferLabel}</span>
+              <div className="ac-sd-row">
                 <button
                   type="button"
-                  onClick={() => window.AndroidTVBridge?.openSystemCastSettings?.()}
-                  className="ac-sec-btn"
+                  onClick={() => {
+                    setAudioBufferMode('smooth');
+                    try {
+                      localStorage.setItem('aircast_audio_buf', 'smooth');
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`ac-sd-chip ${audioBufferMode === 'smooth' ? 'ac-sd-chip-on' : ''}`}
                 >
-                  <ExternalLink className="ac-icon-sm ac-icon-sky" />
-                  <span className="ac-btn-text-gap">{t.systemCast}</span>
+                  {t.audioSmooth}
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAudioBufferMode('low');
+                    try {
+                      localStorage.setItem('aircast_audio_buf', 'low');
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`ac-sd-chip ${audioBufferMode === 'low' ? 'ac-sd-chip-on' : ''}`}
+                >
+                  {t.audioLowLatency}
+                </button>
+              </div>
+              <p className="ac-note-text">{t.netHelpNote}</p>
+            </div>
 
+            <div>
               {!isAndroidApp && !isInstalled && isInstallable && (
                 <button
                   type="button"
                   onClick={install}
                   className="ac-sec-btn"
                 >
-                  <Download className="ac-icon-sm ac-icon-sky" />
+                  <MonitorDown className="ac-icon-sm ac-icon-sky" />
                   <span className="ac-btn-text-gap">{t.installApp}</span>
-                </button>
-              )}
-
-              {!isAndroidApp && (
-                <button
-                  type="button"
-                  onClick={handleDownloadApkZip}
-                  disabled={downloadingZip}
-                  className="ac-sec-btn"
-                >
-                  <Download className="ac-icon-sm ac-icon-sky" />
-                  <span className="ac-btn-text-gap">{downloadingZip ? '...' : t.downloadApk}</span>
                 </button>
               )}
 
@@ -3378,6 +3212,41 @@ export default function App() {
               >
                 <Globe className="ac-icon-sm" />
                 <span className="ac-btn-text-gap">{t.langSwitch}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Incoming Second / Additional Device Prompt (Switch vs Split-Screen vs Dismiss) */}
+      {pendingSession && (
+        <div className="ac-incoming-backdrop" onClick={dismissIncomingSession}>
+          <div className="ac-incoming-card" onClick={(e) => e.stopPropagation()}>
+            <h2 className="ac-incoming-title">{t.incomingTitle}</h2>
+            <p className="ac-incoming-sub">{t.incomingDesc(pendingSession.senderName)}</p>
+            <div className="ac-incoming-actions">
+              <button
+                type="button"
+                onClick={acceptIncomingSwitch}
+                className="ac-incoming-btn ac-incoming-btn-switch"
+              >
+                <ArrowLeftRight className="ac-icon-sm" />
+                <span className="ac-btn-text-gap">{t.incomingSwitch}</span>
+              </button>
+              <button
+                type="button"
+                onClick={acceptIncomingSplit}
+                className="ac-incoming-btn ac-incoming-btn-split"
+              >
+                <LayoutGrid className="ac-icon-sm" />
+                <span className="ac-btn-text-gap">{t.incomingSplit}</span>
+              </button>
+              <button
+                type="button"
+                onClick={dismissIncomingSession}
+                className="ac-incoming-btn ac-incoming-btn-deny"
+              >
+                {t.incomingDismiss}
               </button>
             </div>
           </div>

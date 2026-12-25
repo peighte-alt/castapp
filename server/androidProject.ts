@@ -1284,13 +1284,13 @@ class LocalLanServer(
 
                 if (rawPath == "/api/mirror/stream" && method == "GET") {
                     socket.soTimeout = 0
-                    handleMirrorStream(queryParams["pin"], output)
+                    handleMirrorStream(queryParams["pin"], queryParams["sid"], output)
                     break
                 }
 
                 if (rawPath == "/api/mirror/audio-stream" && method == "GET") {
                     socket.soTimeout = 0
-                    handleMirrorAudioStream(queryParams["pin"], output)
+                    handleMirrorAudioStream(queryParams["pin"], queryParams["sid"], output)
                     break
                 }
 
@@ -1301,6 +1301,7 @@ class LocalLanServer(
                 if (rawPath == "/api/mirror/frame" && method == "POST") {
                     val ok = handleMirrorFrameUpload(
                         queryParams["pin"],
+                        queryParams["sid"],
                         queryParams["name"],
                         queryParams["ctrl"],
                         headers,
@@ -1315,6 +1316,7 @@ class LocalLanServer(
                 if (rawPath == "/api/mirror/audio" && method == "POST") {
                     val ok = handleMirrorAudioUpload(
                         queryParams["pin"],
+                        queryParams["sid"],
                         queryParams["sr"],
                         queryParams["ch"],
                         headers,
@@ -1326,9 +1328,14 @@ class LocalLanServer(
                     continue
                 }
 
+                if (rawPath == "/api/mirror/volume" && (method == "POST" || method == "GET")) {
+                    handleMirrorVolume(queryParams["pin"], queryParams["volume"], queryParams["muted"], output)
+                    break
+                }
+
                 if (rawPath == "/api/mirror/stop" && (method == "POST" || method == "GET")) {
                     dlnaState = "STOPPED"
-                    handleMirrorStop(queryParams["pin"], queryParams["by"], output)
+                    handleMirrorStop(queryParams["pin"], queryParams["sid"], queryParams["by"], output)
                     break
                 }
 
@@ -1831,6 +1838,25 @@ class LocalLanServer(
                 }
             }
 
+            "mirror:volume" -> {
+                val meta = clientMeta[client] ?: return
+                if (meta.role != "sender") return
+                val room = rooms[meta.pin] ?: return
+                val target = room.receiver ?: return
+                if (!target.closed) {
+                    val vol = msg.optDouble("volume", 100.0).toInt().coerceIn(0, 100)
+                    val muted = msg.optBoolean("muted", false)
+                    target.sendText(
+                        JSONObject()
+                            .put("type", "mirror:volume")
+                            .put("pin", meta.pin)
+                            .put("volume", vol)
+                            .put("muted", muted)
+                            .toString()
+                    )
+                }
+            }
+
             "room:leave" -> {
                 val meta = clientMeta[client] ?: return
                 val room = rooms[meta.pin] ?: return
@@ -1946,8 +1972,18 @@ class LocalLanServer(
         return map
     }
 
+    private fun normalizeSid(rawSid: String?): String {
+        if (rawSid.isNullOrBlank()) return ""
+        return rawSid.replace(Regex("[^a-zA-Z0-9_-]"), "").take(24)
+    }
+
+    private fun mirrorChannelKey(pin: String, sid: String): String {
+        return if (sid.isNotEmpty()) "\$pin:\$sid" else pin
+    }
+
     private fun handleMirrorFrameUpload(
         rawPin: String?,
+        rawSid: String?,
         rawName: String?,
         rawCtrl: String?,
         headers: Map<String, String>,
@@ -1978,8 +2014,11 @@ class LocalLanServer(
         }
         stoppedByReceiverUntil.remove(pin)
 
+        val sid = normalizeSid(rawSid)
+        val channelKey = mirrorChannelKey(pin, sid)
+        val sidParam = if (sid.isNotEmpty()) "&sid=\$sid" else ""
         val senderName = rawName?.trim()?.take(48)?.ifEmpty { "Android Phone" } ?: "Android Phone"
-        val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
+        val channel = mirrorChannels.getOrPut(channelKey) { MirrorChannel() }
         val wasActive: Boolean
         synchronized(channel.lock) {
             wasActive = channel.active
@@ -1999,11 +2038,14 @@ class LocalLanServer(
                 .put("type", "mirror:started")
                 .put("pin", pin)
                 .put("senderName", senderName)
-                .put("streamUrl", "/api/mirror/stream?pin=\$pin")
-                .put("audioUrl", "/api/mirror/audio-stream?pin=\$pin")
+                .put("streamUrl", "/api/mirror/stream?pin=\$pin\$sidParam")
+                .put("audioUrl", "/api/mirror/audio-stream?pin=\$pin\$sidParam")
                 .put("hasAudio", true)
                 .put("sampleRate", channel.audioSampleRate)
                 .put("channels", channel.audioChannels)
+            if (sid.isNotEmpty()) {
+                startedObj.put("senderId", sid)
+            }
             if (!safeCtrl.isNullOrEmpty()) {
                 startedObj.put("controlUrl", safeCtrl)
             }
@@ -2016,6 +2058,7 @@ class LocalLanServer(
 
     private fun handleMirrorAudioUpload(
         rawPin: String?,
+        rawSid: String?,
         rawSr: String?,
         rawCh: String?,
         headers: Map<String, String>,
@@ -2049,7 +2092,10 @@ class LocalLanServer(
         val validSr = if (sr == 48000 || sr == 44100 || sr == 24000 || sr == 16000) sr else 44100
         val ch = if (rawCh?.toIntOrNull() == 1) 1 else 2
 
-        val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
+        val sid = normalizeSid(rawSid)
+        val channelKey = mirrorChannelKey(pin, sid)
+        val sidParam = if (sid.isNotEmpty()) "&sid=\$sid" else ""
+        val channel = mirrorChannels.getOrPut(channelKey) { MirrorChannel() }
         val wasAudioActive: Boolean
         synchronized(channel.audioLock) {
             wasAudioActive = channel.audioActive
@@ -2067,28 +2113,30 @@ class LocalLanServer(
 
         if (!wasAudioActive) {
             val room = rooms[pin]
-            room?.receiver?.sendText(
-                JSONObject()
-                    .put("type", "mirror:audio-started")
-                    .put("pin", pin)
-                    .put("audioUrl", "/api/mirror/audio-stream?pin=\$pin&sr=\$validSr&ch=\$ch")
-                    .put("sampleRate", validSr)
-                    .put("channels", ch)
-                    .toString()
-            )
+            val audioObj = JSONObject()
+                .put("type", "mirror:audio-started")
+                .put("pin", pin)
+                .put("audioUrl", "/api/mirror/audio-stream?pin=\$pin\$sidParam&sr=\$validSr&ch=\$ch")
+                .put("sampleRate", validSr)
+                .put("channels", ch)
+            if (sid.isNotEmpty()) {
+                audioObj.put("senderId", sid)
+            }
+            room?.receiver?.sendText(audioObj.toString())
         }
 
         sendJson(output, "200 OK", JSONObject().put("ok", true), true, keepAlive = keepAlive)
         return true
     }
 
-    private fun handleMirrorStream(rawPin: String?, output: OutputStream) {
+    private fun handleMirrorStream(rawPin: String?, rawSid: String?, output: OutputStream) {
         val pin = normalizePin(rawPin)
         if (pin.isEmpty()) {
             sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true)
             return
         }
-        val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
+        val channelKey = mirrorChannelKey(pin, normalizeSid(rawSid))
+        val channel = mirrorChannels.getOrPut(channelKey) { MirrorChannel() }
         val header = buildString {
             append("HTTP/1.1 200 OK\\r\\n")
             append("Content-Type: multipart/x-mixed-replace; boundary=aircastframe\\r\\n")
@@ -2134,13 +2182,14 @@ class LocalLanServer(
         }
     }
 
-    private fun handleMirrorAudioStream(rawPin: String?, output: OutputStream) {
+    private fun handleMirrorAudioStream(rawPin: String?, rawSid: String?, output: OutputStream) {
         val pin = normalizePin(rawPin)
         if (pin.isEmpty()) {
             sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true)
             return
         }
-        val channel = mirrorChannels.getOrPut(pin) { MirrorChannel() }
+        val channelKey = mirrorChannelKey(pin, normalizeSid(rawSid))
+        val channel = mirrorChannels.getOrPut(channelKey) { MirrorChannel() }
         val header = buildString {
             append("HTTP/1.1 200 OK\\r\\n")
             append("Content-Type: application/octet-stream\\r\\n")
@@ -2202,36 +2251,75 @@ class LocalLanServer(
         }
     }
 
-    private fun handleMirrorStop(rawPin: String?, rawBy: String?, output: OutputStream) {
+    private fun handleMirrorVolume(
+        rawPin: String?,
+        rawVolume: String?,
+        rawMuted: String?,
+        output: OutputStream
+    ) {
+        val pin = normalizePin(rawPin)
+        if (pin.isEmpty()) {
+            sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid PIN"), true)
+            return
+        }
+        val volume = (rawVolume?.toDoubleOrNull()?.toInt() ?: 100).coerceIn(0, 100)
+        val muted = rawMuted == "1" || rawMuted.equals("true", ignoreCase = true)
+        val room = rooms[pin]
+        room?.receiver?.sendText(
+            JSONObject()
+                .put("type", "mirror:volume")
+                .put("pin", pin)
+                .put("volume", volume)
+                .put("muted", muted)
+                .toString()
+        )
+        sendJson(
+            output,
+            "200 OK",
+            JSONObject().put("ok", true).put("volume", volume).put("muted", muted),
+            true
+        )
+    }
+
+    private fun handleMirrorStop(rawPin: String?, rawSid: String?, rawBy: String?, output: OutputStream) {
         val pin = normalizePin(rawPin)
         if (pin.isNotEmpty()) {
-            if (rawBy == "receiver") {
+            val sid = normalizeSid(rawSid)
+            if (rawBy == "receiver" && sid.isEmpty()) {
                 stoppedByReceiverUntil[pin] = System.currentTimeMillis() + 2500L
-            } else {
+            } else if (sid.isEmpty()) {
                 stoppedByReceiverUntil.remove(pin)
             }
-            val channel = mirrorChannels.remove(pin)
-            if (channel != null) {
-                synchronized(channel.lock) {
-                    channel.active = false
-                    channel.stopped = true
-                    channel.latestFrame = null
-                    channel.lock.notifyAll()
-                }
-                synchronized(channel.audioLock) {
-                    channel.audioActive = false
-                    channel.stopped = true
-                    channel.audioQueue.clear()
-                    channel.audioLock.notifyAll()
+            val keysToRemove = if (sid.isNotEmpty()) {
+                listOf(mirrorChannelKey(pin, sid))
+            } else {
+                mirrorChannels.keys.filter { it == pin || it.startsWith("\$pin:") }
+            }
+            for (key in keysToRemove) {
+                val channel = mirrorChannels.remove(key)
+                if (channel != null) {
+                    synchronized(channel.lock) {
+                        channel.active = false
+                        channel.stopped = true
+                        channel.latestFrame = null
+                        channel.lock.notifyAll()
+                    }
+                    synchronized(channel.audioLock) {
+                        channel.audioActive = false
+                        channel.stopped = true
+                        channel.audioQueue.clear()
+                        channel.audioLock.notifyAll()
+                    }
                 }
             }
             val room = rooms[pin]
-            room?.receiver?.sendText(
-                JSONObject()
-                    .put("type", "mirror:stopped")
-                    .put("pin", pin)
-                    .toString()
-            )
+            val stopObj = JSONObject()
+                .put("type", "mirror:stopped")
+                .put("pin", pin)
+            if (sid.isNotEmpty()) {
+                stopObj.put("senderId", sid)
+            }
+            room?.receiver?.sendText(stopObj.toString())
         }
         sendJson(output, "200 OK", JSONObject().put("ok", true), true)
     }

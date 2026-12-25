@@ -7,6 +7,7 @@ export interface SignalMessage {
   name?: string;
   role?: string;
   receiverName?: string;
+  senderId?: string;
   senderName?: string;
   streamUrl?: string;
   audioUrl?: string;
