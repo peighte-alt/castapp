@@ -78,6 +78,7 @@ declare global {
         quality: string
       ) => boolean;
       stopNativeScreenCast?: () => boolean;
+      setCastVolume?: (volume: number, muted: boolean) => void;
       updateDiscoveryInfo?: (name: string, deviceType: string, pin: string) => void;
       getDiscoveredPeersJson?: () => string;
       closeApp?: () => void;

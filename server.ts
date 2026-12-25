@@ -228,11 +228,12 @@ function getOrCreateMirrorChannel(pin: string): MirrorChannel {
 }
 
 function writeMjpegFrame(res: express.Response, frame: Buffer): void {
-  res.write(
-    `--aircastframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.length}\r\n\r\n`
+  const head = Buffer.from(
+    `--aircastframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.length}\r\n\r\n`,
+    'utf8'
   );
-  res.write(frame);
-  res.write('\r\n');
+  const tail = Buffer.from('\r\n', 'utf8');
+  res.write(Buffer.concat([head, frame, tail]));
 }
 
 app.post(

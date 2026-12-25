@@ -446,6 +446,8 @@ body,
   margin: 0;
   padding: 0;
   background-color: #000000;
+  will-change: transform;
+  transform: translateZ(0);
   transition: transform 150ms ease;
 }
 
@@ -488,23 +490,33 @@ body,
 /* Compact Floating TV Control Bar */
 .ac-toolbar {
   position: fixed;
-  top: 12px;
-  right: 12px;
+  top: 10px;
+  right: 8px;
   z-index: 50;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  justify-content: flex-end;
-  max-width: calc(100vw - 24px);
-  padding: 5px 8px;
+  justify-content: flex-start;
+  max-width: calc(100vw - 16px);
+  padding: 4px 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
   border-radius: 9999px;
   background-color: rgba(12, 15, 22, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
 }
 
+.ac-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
 .ac-toolbar > * {
-  margin-left: 4px;
+  margin-left: 3px;
+  flex-shrink: 0;
 }
 
 .ac-toolbar > *:first-child {
@@ -647,6 +659,38 @@ body,
 
 .ac-tool-danger:hover {
   background-color: rgba(244, 63, 94, 0.38);
+}
+
+@media (max-width: 480px) {
+  .ac-toolbar {
+    padding: 3px 5px;
+  }
+
+  .ac-toolbar > * {
+    margin-left: 2px;
+  }
+
+  .ac-tool-btn {
+    width: 28px;
+    height: 28px;
+  }
+
+  .ac-tool-pct {
+    height: 26px;
+    padding: 0 5px;
+    font-size: 11px;
+  }
+
+  .ac-tool-mode,
+  .ac-tool-danger {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .ac-tool-mode-text {
+    margin-left: 4px;
+  }
 }
 
 /* Help Modal */

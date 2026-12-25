@@ -317,7 +317,9 @@ export default function App() {
   const [nativeCasting, setNativeCasting] = useState(false);
   const [senderVolume, setSenderVolume] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem('aircast_sender_vol'));
+      const raw = localStorage.getItem('aircast_sender_vol');
+      if (raw === null || raw.trim() === '') return 100;
+      const saved = Number(raw);
       return Number.isFinite(saved) && saved >= 0 && saved <= 100 ? saved : 100;
     } catch {
       return 100;
@@ -459,6 +461,8 @@ export default function App() {
   const isMutedRef = useRef<boolean>(false);
   const audioAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const toolbarHideTimerRef = useRef<number | null>(null);
+  const toolbarMoveThrottleRef = useRef<number>(0);
 
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const isAndroidApp =
@@ -960,19 +964,20 @@ export default function App() {
     } catch {
       // ignore
     }
+    const nextMuted = clamped > 0 && senderMuted ? false : senderMutedRef.current;
     if (clamped > 0 && senderMuted) {
       setSenderMuted(false);
       senderMutedRef.current = false;
-      pushRemoteVolume(clamped, false);
-    } else {
-      pushRemoteVolume(clamped, senderMutedRef.current);
     }
+    window.AndroidTVBridge?.setCastVolume?.(clamped, nextMuted);
+    pushRemoteVolume(clamped, nextMuted);
   };
 
   const handleSenderMuteToggle = () => {
     setSenderMuted((prev) => {
       const next = !prev;
       senderMutedRef.current = next;
+      window.AndroidTVBridge?.setCastVolume?.(senderVolumeRef.current, next);
       pushRemoteVolume(senderVolumeRef.current, next);
       return next;
     });
@@ -1414,13 +1419,36 @@ export default function App() {
             leftover = usableBytes < combined.length ? combined.slice(usableBytes) : new Uint8Array(0);
 
             const totalFrames = usableBytes / frameBytes;
-            const view = new DataView(combined.buffer, combined.byteOffset, usableBytes);
             const audioBuf = ctx.createBuffer(channels, totalFrames, sampleRate);
+            const canZeroCopyInt16 = (combined.byteOffset & 1) === 0;
 
-            for (let ch = 0; ch < channels; ch++) {
-              const channelData = audioBuf.getChannelData(ch);
-              for (let i = 0; i < totalFrames; i++) {
-                channelData[i] = view.getInt16(i * frameBytes + ch * 2, true) / 32768;
+            if (canZeroCopyInt16) {
+              const pcm16 = new Int16Array(
+                combined.buffer,
+                combined.byteOffset,
+                usableBytes >> 1
+              );
+              if (channels === 1) {
+                const ch0 = audioBuf.getChannelData(0);
+                for (let i = 0; i < totalFrames; i++) {
+                  ch0[i] = pcm16[i] / 32768;
+                }
+              } else {
+                const ch0 = audioBuf.getChannelData(0);
+                const ch1 = audioBuf.getChannelData(1);
+                for (let i = 0; i < totalFrames; i++) {
+                  const base = i << 1;
+                  ch0[i] = pcm16[base] / 32768;
+                  ch1[i] = pcm16[base + 1] / 32768;
+                }
+              }
+            } else {
+              const view = new DataView(combined.buffer, combined.byteOffset, usableBytes);
+              for (let ch = 0; ch < channels; ch++) {
+                const channelData = audioBuf.getChannelData(ch);
+                for (let i = 0; i < totalFrames; i++) {
+                  channelData[i] = view.getInt16(i * frameBytes + ch * 2, true) / 32768;
+                }
               }
             }
 
@@ -1446,9 +1474,9 @@ export default function App() {
 
             const now = ctx.currentTime;
             const isLow = audioBufferModeRef.current === 'low';
-            const prebuffer = isLow ? 0.05 : 0.1;
-            const maxDrift = isLow ? 0.24 : 0.42;
-            const minLead = 0.012;
+            const prebuffer = isLow ? 0.035 : 0.065;
+            const maxDrift = isLow ? 0.16 : 0.28;
+            const minLead = 0.01;
 
             if (nextStartTime < now + minLead || nextStartTime - now > maxDrift) {
               nextStartTime = now + prebuffer;
@@ -1516,8 +1544,8 @@ export default function App() {
     const captureHeight = useHd ? 1080 : useSaver ? 480 : 720;
     const targetFps = useHd ? 30 : useSaver ? 30 : 60;
     const maxEdge = useHd ? 1920 : useSaver ? 854 : 1280;
-    const jpegQuality = useHd ? 0.82 : useSaver ? 0.62 : isUsbTarget ? 0.72 : 0.74;
-    const targetIntervalMs = useHd ? 33 : useSaver ? 33 : isUsbTarget ? 16 : 22;
+    const jpegQuality = useHd ? 0.76 : useSaver ? 0.6 : isUsbTarget ? 0.68 : 0.7;
+    const targetIntervalMs = useHd ? 25 : useSaver ? 30 : 16;
 
     let ctrlUrl = '';
     if (pcTouchControl && window.AirCastDesktop?.getControlUrl) {
@@ -1853,6 +1881,8 @@ export default function App() {
     // Inside Android APK -> real native MediaProjection HD video + internal audio directly to peer's LAN server!
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
       const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
+      window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
+      directCastTargetRef.current = { base: peerBase, pin: peer.pin };
       const started = window.AndroidTVBridge.startNativeScreenCast(
         peerBase,
         peer.pin,
@@ -1860,6 +1890,7 @@ export default function App() {
         preset
       );
       if (!started) {
+        directCastTargetRef.current = null;
         setCastState('idle');
         setTargetName('');
         showToast(t.unsupportedCast, 'warning');
@@ -2013,6 +2044,8 @@ export default function App() {
 
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
       const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
+      window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
+      directCastTargetRef.current = { base: target.base, pin: target.pin };
       const started = window.AndroidTVBridge.startNativeScreenCast(
         target.base,
         target.pin,
@@ -2023,6 +2056,7 @@ export default function App() {
         setTargetName(target.name);
         setCastState('connecting');
       } else {
+        directCastTargetRef.current = null;
         showToast(t.unsupportedCast, 'warning');
       }
       return;
@@ -2182,6 +2216,22 @@ export default function App() {
     });
   };
 
+  const clearToolbarAutoHide = useCallback(() => {
+    if (toolbarHideTimerRef.current) {
+      window.clearTimeout(toolbarHideTimerRef.current);
+      toolbarHideTimerRef.current = null;
+    }
+  }, []);
+
+  const resetToolbarAutoHide = useCallback(() => {
+    clearToolbarAutoHide();
+    if (sessions.length === 0 || !showToolbar) return;
+    toolbarHideTimerRef.current = window.setTimeout(() => {
+      toolbarHideTimerRef.current = null;
+      setShowToolbar(false);
+    }, 20000);
+  }, [clearToolbarAutoHide, sessions.length, showToolbar]);
+
   const revealToolbar = useCallback((focusHide = false) => {
     setShowToolbar(true);
     if (focusHide) {
@@ -2190,6 +2240,15 @@ export default function App() {
       });
     }
   }, []);
+
+  useEffect(() => {
+    if (sessions.length > 0 && showToolbar) {
+      resetToolbarAutoHide();
+    } else {
+      clearToolbarAutoHide();
+    }
+    return () => clearToolbarAutoHide();
+  }, [sessions.length, showToolbar, resetToolbarAutoHide, clearToolbarAutoHide]);
 
   const cycleDisplayMode = () => {
     setDisplayMode((prev) => {
@@ -2260,6 +2319,7 @@ export default function App() {
           stopReceiving();
         }
       } else if (sessions.length > 0 && !inInput) {
+        if (showToolbar) resetToolbarAutoHide();
         if (e.key === 'h' || e.key === 'H' || e.key === 'ContextMenu') {
           e.preventDefault();
           setShowToolbar((prev) => {
@@ -2290,11 +2350,12 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showHelp, showUsbPanel, showBluetoothPanel, pendingSession, sessions.length, showToolbar, stopReceiving, dismissIncomingSession, revealToolbar, adjustZoom, resetDisplay]);
+  }, [showHelp, showUsbPanel, showBluetoothPanel, pendingSession, sessions.length, showToolbar, stopReceiving, dismissIncomingSession, revealToolbar, resetToolbarAutoHide, adjustZoom, resetDisplay]);
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (toolbarHideTimerRef.current) window.clearTimeout(toolbarHideTimerRef.current);
       stopPcmAudio();
       sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
       sendPcRef.current?.close();
@@ -2363,6 +2424,19 @@ export default function App() {
             }
             if (!showToolbar) {
               revealToolbar(false);
+            } else {
+              resetToolbarAutoHide();
+            }
+          }}
+          onTouchStart={() => {
+            if (showToolbar) resetToolbarAutoHide();
+          }}
+          onPointerMove={() => {
+            if (!showToolbar) return;
+            const now = Date.now();
+            if (now - toolbarMoveThrottleRef.current > 1000) {
+              toolbarMoveThrottleRef.current = now;
+              resetToolbarAutoHide();
             }
           }}
           className="ac-stage"
@@ -2389,6 +2463,7 @@ export default function App() {
                     ref={idx === 0 ? receiveImgRef : undefined}
                     src={sess.mjpegUrl}
                     alt={sess.senderName}
+                    decoding="async"
                     draggable={false}
                     className={`ac-media ${mediaFitClass} ${idx === 0 && sess.controlUrl && touchMode ? 'ac-media-touch' : ''}`}
                     style={{
@@ -2507,6 +2582,7 @@ export default function App() {
                   <img
                     src={sess.dlnaUrl}
                     alt={sess.senderName}
+                    decoding="async"
                     draggable={false}
                     className={`ac-media ${mediaFitClass}`}
                     style={{
@@ -2552,7 +2628,21 @@ export default function App() {
 
           {/* Compact Floating TV Control Bar (D-Pad friendly & legacy WebView safe) */}
           {showToolbar && (
-            <div onClick={(e) => e.stopPropagation()} className="ac-toolbar">
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                resetToolbarAutoHide();
+              }}
+              onTouchStart={() => resetToolbarAutoHide()}
+              onPointerMove={() => {
+                const now = Date.now();
+                if (now - toolbarMoveThrottleRef.current > 1000) {
+                  toolbarMoveThrottleRef.current = now;
+                  resetToolbarAutoHide();
+                }
+              }}
+              className="ac-toolbar"
+            >
               <span className="ac-tool-label">
                 <span className="ac-dot-live" />
                 <span className="ac-tool-label-text">{activeLabelText}</span>

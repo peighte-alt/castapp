@@ -636,6 +636,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
           'utf8'
         );
         const tail = Buffer.from('\r\n', 'utf8');
+        const packet = Buffer.concat([head, buf, tail]);
         for (const r of ch.frameClients) {
           if (r.destroyed || r.writableEnded) {
             ch.frameClients.delete(r);
@@ -644,9 +645,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
           // Skip stale frame if receiver socket is backpressured so video stays live & smooth
           if (r.writableNeedDrain) continue;
           try {
-            r.write(head);
-            r.write(buf);
-            r.write(tail);
+            r.write(packet);
           } catch {
             ch.frameClients.delete(r);
           }

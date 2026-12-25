@@ -754,6 +754,11 @@ ${keepAwakeFlag}
         }
 
         @JavascriptInterface
+        fun setCastVolume(volume: Int, muted: Boolean) {
+            ScreenCaptureService.setVolume(volume, muted)
+        }
+
+        @JavascriptInterface
         fun updateDiscoveryInfo(name: String, deviceType: String, pin: String) {
             activity.lanDiscovery?.updateSelf(name, deviceType, pin)
             activity.localServer?.setFriendlyName(name)
@@ -927,6 +932,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -1284,12 +1290,22 @@ class LocalLanServer(
 
                 if (rawPath == "/api/mirror/stream" && method == "GET") {
                     socket.soTimeout = 0
+                    try {
+                        socket.tcpNoDelay = true
+                        socket.sendBufferSize = 256 * 1024
+                    } catch (_: Throwable) {
+                    }
                     handleMirrorStream(queryParams["pin"], queryParams["sid"], output)
                     break
                 }
 
                 if (rawPath == "/api/mirror/audio-stream" && method == "GET") {
                     socket.soTimeout = 0
+                    try {
+                        socket.tcpNoDelay = true
+                        socket.sendBufferSize = 128 * 1024
+                    } catch (_: Throwable) {
+                    }
                     handleMirrorAudioStream(queryParams["pin"], queryParams["sid"], output)
                     break
                 }
@@ -2147,8 +2163,9 @@ class LocalLanServer(
             append("\\r\\n")
         }
         try {
-            output.write(header.toByteArray(Charsets.ISO_8859_1))
-            output.flush()
+            val bufferedOut = BufferedOutputStream(output, 64 * 1024)
+            bufferedOut.write(header.toByteArray(Charsets.ISO_8859_1))
+            bufferedOut.flush()
 
             var lastSeq = -1L
             while (running.get()) {
@@ -2156,7 +2173,7 @@ class LocalLanServer(
                 synchronized(channel.lock) {
                     if (channel.seq == lastSeq) {
                         try {
-                            channel.lock.wait(4000L)
+                            channel.lock.wait(2500L)
                         } catch (_: InterruptedException) {
                             return
                         }
@@ -2171,11 +2188,12 @@ class LocalLanServer(
                 }
                 val bytes = frame
                 if (bytes != null && bytes.isNotEmpty()) {
-                    val partHeader = "--aircastframe\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: \${bytes.size}\\r\\n\\r\\n"
-                    output.write(partHeader.toByteArray(Charsets.ISO_8859_1))
-                    output.write(bytes)
-                    output.write("\\r\\n".toByteArray(Charsets.ISO_8859_1))
-                    output.flush()
+                    val partHeader = "--aircastframe\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: \${bytes.size}\\r\\n\\r\\n".toByteArray(Charsets.ISO_8859_1)
+                    val crlf = "\\r\\n".toByteArray(Charsets.ISO_8859_1)
+                    bufferedOut.write(partHeader)
+                    bufferedOut.write(bytes)
+                    bufferedOut.write(crlf)
+                    bufferedOut.flush()
                 }
             }
         } catch (_: IOException) {
@@ -2220,7 +2238,7 @@ class LocalLanServer(
                 synchronized(channel.audioLock) {
                     if (channel.audioSeq <= lastSeq && !channel.stopped) {
                         try {
-                            channel.audioLock.wait(2000L)
+                            channel.audioLock.wait(1200L)
                         } catch (_: InterruptedException) {
                             return
                         }
@@ -2767,7 +2785,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
@@ -2781,11 +2801,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -2795,6 +2817,9 @@ import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
@@ -2829,6 +2854,17 @@ class ScreenCaptureService : Service() {
 
         @Volatile
         var activeTarget: String = ""
+
+        @Volatile
+        var castVolume: Int = 100
+
+        @Volatile
+        var castMuted: Boolean = false
+
+        fun setVolume(volume: Int, muted: Boolean) {
+            castVolume = volume.coerceIn(0, 100)
+            castMuted = muted
+        }
 
         @Volatile
         var stateListener: ((String, String) -> Unit)? = null
@@ -2905,13 +2941,15 @@ class ScreenCaptureService : Service() {
             s.tcpNoDelay = true
             try {
                 s.sendBufferSize = 512 * 1024
+                s.receiveBufferSize = 64 * 1024
+                s.trafficClass = 0x10
             } catch (_: Throwable) {
             }
-            s.soTimeout = 4000
-            s.connect(InetSocketAddress(host, port), 2500)
+            s.soTimeout = 3500
+            s.connect(InetSocketAddress(host, port), 2200)
             socket = s
             input = BufferedInputStream(s.getInputStream(), 8 * 1024)
-            output = s.getOutputStream()
+            output = BufferedOutputStream(s.getOutputStream(), 128 * 1024)
             return s
         }
 
@@ -3013,8 +3051,13 @@ class ScreenCaptureService : Service() {
     private var captureHandler: Handler? = null
     private var senderThread: Thread? = null
     private var audioThread: Thread? = null
+    private var audioUploadThread: Thread? = null
     private var audioRecord: AudioRecord? = null
     private var reusableRawBitmap: Bitmap? = null
+    private var reusableCroppedBitmap: Bitmap? = null
+    private var reusableCropCanvas: Canvas? = null
+    private val reusableCropSrc = Rect()
+    private val reusableCropDst = Rect()
     private val reusableJpegOut = ByteArrayOutputStream(96 * 1024)
 
     private val running = AtomicBoolean(false)
@@ -3023,10 +3066,11 @@ class ScreenCaptureService : Service() {
 
     private var targetServerUrl: String = ""
     private var targetPin: String = ""
+    private var sessionSid: String = ""
     private var senderName: String = "Android Phone"
     private var maxEdgePx: Int = 1280
-    private var jpegQuality: Int = 82
-    private var minFrameIntervalMs: Long = 25L
+    private var jpegQuality: Int = 76
+    private var minFrameIntervalMs: Long = 16L
     private var lastFrameCapturedAt: Long = 0L
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -3068,6 +3112,7 @@ class ScreenCaptureService : Service() {
                 configureQuality(rawQuality)
                 targetServerUrl = normalizeServerUrl(rawUrl)
                 targetPin = normalizePin(rawPin)
+                sessionSid = UUID.randomUUID().toString().replace("-", "").take(6)
                 senderName = rawName.trim().ifEmpty { Build.MODEL ?: "Android Phone" }
 
                 if (targetServerUrl.isEmpty() || targetPin.isEmpty()) {
@@ -3138,19 +3183,18 @@ class ScreenCaptureService : Service() {
         when (preset) {
             "fast" -> {
                 maxEdgePx = 1280
-                jpegQuality = 74
+                jpegQuality = 72
                 minFrameIntervalMs = 16L
             }
             "saver" -> {
                 maxEdgePx = 854
-                jpegQuality = 62
-                minFrameIntervalMs = 33L
+                jpegQuality = 60
+                minFrameIntervalMs = 28L
             }
             else -> {
-                // Default "hd": sharp 1280px edge, crisp JPEG, smooth ~45fps
                 maxEdgePx = 1280
-                jpegQuality = 82
-                minFrameIntervalMs = 22L
+                jpegQuality = 76
+                minFrameIntervalMs = 16L
             }
         }
     }
@@ -3196,7 +3240,7 @@ class ScreenCaptureService : Service() {
                 } ?: return@setOnImageAvailableListener
 
                 try {
-                    val now = System.currentTimeMillis()
+                    val now = SystemClock.elapsedRealtime()
                     if (now - lastFrameCapturedAt < minFrameIntervalMs) {
                         return@setOnImageAvailableListener
                     }
@@ -3221,16 +3265,25 @@ class ScreenCaptureService : Service() {
                     rawBitmap.copyPixelsFromBuffer(buffer)
 
                     val frameBitmap = if (rowPadding > 0) {
-                        Bitmap.createBitmap(rawBitmap, 0, 0, image.width, image.height)
+                        var cropped = reusableCroppedBitmap
+                        if (cropped == null || cropped.isRecycled ||
+                            cropped.width != image.width || cropped.height != image.height
+                        ) {
+                            cropped?.recycle()
+                            cropped = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+                            reusableCroppedBitmap = cropped
+                            reusableCropCanvas = Canvas(cropped)
+                        }
+                        reusableCropSrc.set(0, 0, image.width, image.height)
+                        reusableCropDst.set(0, 0, image.width, image.height)
+                        reusableCropCanvas?.drawBitmap(rawBitmap, reusableCropSrc, reusableCropDst, null)
+                        cropped
                     } else {
                         rawBitmap
                     }
 
                     reusableJpegOut.reset()
                     frameBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, reusableJpegOut)
-                    if (frameBitmap !== rawBitmap) {
-                        frameBitmap.recycle()
-                    }
 
                     latestFrame.set(reusableJpegOut.toByteArray())
                     synchronized(frameLock) {
@@ -3287,7 +3340,7 @@ class ScreenCaptureService : Service() {
 
         audioThread = Thread({
             var recorder: AudioRecord? = null
-            var poster: FastHttpPoster? = null
+            var uploadThread: Thread? = null
             try {
                 val captureConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -3335,10 +3388,31 @@ class ScreenCaptureService : Service() {
                 recorder.startRecording()
 
                 val encPin = URLEncoder.encode(targetPin, "UTF-8")
-                val audioEndpoint = "\$targetServerUrl/api/mirror/audio?pin=\$encPin&sr=\$AUDIO_SAMPLE_RATE&ch=\$channels"
-                poster = FastHttpPoster(audioEndpoint, "application/octet-stream")
+                val sidQuery = if (sessionSid.isNotEmpty()) "&sid=\${URLEncoder.encode(sessionSid, \"UTF-8\")}" else ""
+                val audioEndpoint = "\$targetServerUrl/api/mirror/audio?pin=\$encPin\$sidQuery&sr=\$AUDIO_SAMPLE_RATE&ch=\$channels"
+                val audioQueue = ArrayBlockingQueue<ByteArray>(16)
 
-                // ~23-30ms chunk size for smooth, low-latency synchronized audio without cutouts
+                uploadThread = Thread({
+                    val poster = FastHttpPoster(audioEndpoint, "application/octet-stream")
+                    try {
+                        while (running.get()) {
+                            val chunk = try {
+                                audioQueue.poll(150L, TimeUnit.MILLISECONDS)
+                            } catch (_: InterruptedException) {
+                                break
+                            } ?: continue
+                            poster.post(chunk)
+                        }
+                    } finally {
+                        poster.close()
+                    }
+                }, "AirCast-AudioUpload").apply {
+                    isDaemon = true
+                    priority = Thread.MAX_PRIORITY
+                    start()
+                }
+                audioUploadThread = uploadThread
+
                 val chunkBytes = if (channels == 2) 4096 else 2048
                 val pcmBuf = ByteArray(chunkBytes)
 
@@ -3346,7 +3420,27 @@ class ScreenCaptureService : Service() {
                     val read = recorder.read(pcmBuf, 0, pcmBuf.size)
                     if (read > 0) {
                         val payload = if (read == pcmBuf.size) pcmBuf.copyOf() else pcmBuf.copyOfRange(0, read)
-                        poster.post(payload)
+                        val muted = castMuted
+                        val vol = castVolume
+                        if (muted || vol <= 0) {
+                            payload.fill(0)
+                        } else if (vol < 100) {
+                            val gain = vol / 100f
+                            var idx = 0
+                            while (idx + 1 < payload.size) {
+                                val lo = payload[idx].toInt() and 0xFF
+                                val hi = payload[idx + 1].toInt()
+                                val sample = ((hi shl 8) or lo).toShort().toInt()
+                                val scaled = (sample * gain).toInt().coerceIn(-32768, 32767)
+                                payload[idx] = (scaled and 0xFF).toByte()
+                                payload[idx + 1] = ((scaled shr 8) and 0xFF).toByte()
+                                idx += 2
+                            }
+                        }
+                        if (!audioQueue.offer(payload)) {
+                            audioQueue.poll()
+                            audioQueue.offer(payload)
+                        }
                     } else if (read < 0) {
                         break
                     }
@@ -3354,7 +3448,8 @@ class ScreenCaptureService : Service() {
             } catch (_: Throwable) {
                 // Gracefully keep video casting even if OEM blocks internal audio capture
             } finally {
-                poster?.close()
+                uploadThread?.interrupt()
+                if (audioUploadThread === uploadThread) audioUploadThread = null
                 try {
                     recorder?.stop()
                 } catch (_: Throwable) {
@@ -3375,7 +3470,8 @@ class ScreenCaptureService : Service() {
     private fun uploadLoop() {
         val encodedPin = URLEncoder.encode(targetPin, "UTF-8")
         val encodedName = URLEncoder.encode(senderName, "UTF-8")
-        val endpoint = "\$targetServerUrl/api/mirror/frame?pin=\$encodedPin&name=\$encodedName"
+        val sidQuery = if (sessionSid.isNotEmpty()) "&sid=\${URLEncoder.encode(sessionSid, \"UTF-8\")}" else ""
+        val endpoint = "\$targetServerUrl/api/mirror/frame?pin=\$encodedPin\$sidQuery&name=\$encodedName"
         val poster = FastHttpPoster(endpoint, "image/jpeg")
         var consecutiveFailures = 0
 
@@ -3434,6 +3530,8 @@ class ScreenCaptureService : Service() {
         } catch (_: Throwable) {
         }
         audioRecord = null
+        audioUploadThread?.interrupt()
+        audioUploadThread = null
         audioThread?.interrupt()
         audioThread = null
 
@@ -3454,6 +3552,13 @@ class ScreenCaptureService : Service() {
         } catch (_: Throwable) {
         }
         reusableRawBitmap = null
+
+        try {
+            reusableCroppedBitmap?.recycle()
+        } catch (_: Throwable) {
+        }
+        reusableCroppedBitmap = null
+        reusableCropCanvas = null
 
         val proj = mediaProjection
         mediaProjection = null
@@ -3479,6 +3584,8 @@ class ScreenCaptureService : Service() {
 
         val stopUrl = targetServerUrl
         val stopPin = targetPin
+        val stopSid = sessionSid
+        sessionSid = ""
         isCapturing = false
         activePin = ""
         activeTarget = ""
@@ -3488,7 +3595,8 @@ class ScreenCaptureService : Service() {
                 var conn: HttpURLConnection? = null
                 try {
                     val encPin = URLEncoder.encode(stopPin, "UTF-8")
-                    conn = (URL("\$stopUrl/api/mirror/stop?pin=\$encPin").openConnection() as HttpURLConnection).apply {
+                    val sidQuery = if (stopSid.isNotEmpty()) "&sid=\${URLEncoder.encode(stopSid, \"UTF-8\")}" else ""
+                    conn = (URL("\$stopUrl/api/mirror/stop?pin=\$encPin\$sidQuery").openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
                         connectTimeout = 2000
                         readTimeout = 2000
