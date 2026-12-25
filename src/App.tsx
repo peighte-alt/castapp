@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bluetooth,
+  Cast,
   Check,
   Copy,
   Download,
@@ -129,8 +131,27 @@ const COPY = {
     audioBufferLabel: 'សំឡេង & ភាពរលូន',
     audioSmooth: 'រលូន (គ្មានអាក់)',
     audioLowLatency: 'USB លឿន (Low Latency)',
+    miracastBtn: 'Miracast',
+    miracastTitle: 'Miracast (Wireless Display)',
+    miracastOpenBtn: 'បើក Wireless Display / Miracast',
+    miracastStep1: 'លើ Windows: ចុច Win + K (ឬ Win + P) ឬបើក Settings → System → Projecting to this PC។',
+    miracastStep2: 'លើ Android: បើក Cast / Smart View / Wireless Display ដើម្បីភ្ជាប់អេក្រង់ផ្ទាល់។',
+    miracastBrowserHint: 'ក្នុង Browser មិនអាចបើកម៉ឺនុយ Miracast ដោយផ្ទាល់បានទេ — សូមដំឡើង APK ឬ AirCast-PC.exe ឬបើកតាម Settings ឧបករណ៍។',
+    bluetoothBtn: 'Bluetooth',
+    bluetoothTitle: 'ភ្ជាប់តាម Bluetooth',
+    bluetoothOpenSettings: 'បើកការកំណត់ Bluetooth',
+    bluetoothTetherBtn: 'បើក Bluetooth Tethering',
+    bluetoothScanWeb: 'ស្វែងរកឧបករណ៍ Bluetooth (Web)',
+    bluetoothPairedLabel: 'ឧបករណ៍ Bluetooth ដែលបានភ្ជាប់',
+    bluetoothEmpty: 'មិនទាន់រកឃើញឧបករណ៍ Bluetooth ដែលបានផ្គូផ្គងទេ',
+    bluetoothPairedTag: 'បានផ្គូផ្គង',
+    bluetoothConnectedToast: (name: string) => `បានជ្រើស Bluetooth: ${name}`,
+    bluetoothNote:
+      'Bluetooth សមស្របសម្រាប់សំឡេង និង Bluetooth Tethering (ចែករំលែក IP ក្នុងតំបន់)។ ដោយសារល្បឿន Bluetooth តូច សូមប្រើ Wi-Fi / Hotspot / USB / Miracast សម្រាប់វីដេអូអេក្រង់ HD រលូន។',
+    bluetoothUnsupported: 'Browser នេះមិនគាំទ្រ Web Bluetooth ទេ — សូមបើកការកំណត់ Bluetooth របស់ឧបករណ៍។',
+    dlnaReadyLabel: 'DLNA រួចរាល់ — អាចបញ្ចាំងវីដេអូ/រូបភាពពី App ខាងក្រៅបាន',
     receiveHint:
-      'ចំណាំ៖ ឈ្មោះនេះបង្ហាញស្វ័យប្រវត្តិលើឧបករណ៍ដែលប្រើ AirCast (Wi-Fi/Hotspot/USB)។ ម៉ឺនុយ Cast ប្រព័ន្ធដើម (Miracast/Chromecast/AirPlay) ត្រូវការពិធីការផ្តាច់មុខរបស់ប្រព័ន្ធ។',
+      'ឈ្មោះនេះបង្ហាញលើឧបករណ៍ AirCast (Wi-Fi/Hotspot/USB) និងកម្មវិធី DLNA។',
   },
   en: {
     title: 'Wireless Projection',
@@ -221,8 +242,27 @@ const COPY = {
     audioBufferLabel: 'Audio buffering',
     audioSmooth: 'Smooth (No stutter)',
     audioLowLatency: 'USB Low-Latency',
+    miracastBtn: 'Miracast',
+    miracastTitle: 'Miracast (Wireless Display)',
+    miracastOpenBtn: 'Open Wireless Display / Miracast',
+    miracastStep1: 'On Windows: press Win + K (or Win + P), or open Settings → System → Projecting to this PC.',
+    miracastStep2: 'On Android: open Cast / Smart View / Wireless Display to mirror directly.',
+    miracastBrowserHint: 'Browsers cannot open system Miracast directly — install the APK or AirCast-PC.exe, or open your device settings.',
+    bluetoothBtn: 'Bluetooth',
+    bluetoothTitle: 'Bluetooth Connection',
+    bluetoothOpenSettings: 'Open Bluetooth Settings',
+    bluetoothTetherBtn: 'Open Bluetooth Tethering',
+    bluetoothScanWeb: 'Scan Bluetooth Device (Web)',
+    bluetoothPairedLabel: 'Paired Bluetooth devices',
+    bluetoothEmpty: 'No paired Bluetooth devices found yet',
+    bluetoothPairedTag: 'Paired',
+    bluetoothConnectedToast: (name: string) => `Selected Bluetooth: ${name}`,
+    bluetoothNote:
+      'Bluetooth works well for audio pairing and Bluetooth Tethering (local IP sharing). For smooth HD screen video, use Wi-Fi / Hotspot / USB / Miracast.',
+    bluetoothUnsupported: 'Web Bluetooth is not supported in this browser — open your device Bluetooth settings.',
+    dlnaReadyLabel: 'DLNA ready — cast video/photos from external apps',
     receiveHint:
-      'Note: This name appears automatically on external AirCast devices (Wi-Fi/Hotspot/USB). Built-in OS cast menus (Miracast/Chromecast/AirPlay) require proprietary system protocols.',
+      'This name appears on AirCast (Wi-Fi/Hotspot/USB) and DLNA apps.',
   },
 };
 
@@ -258,6 +298,10 @@ export default function App() {
   const [showHelp, setShowHelp] = useState(false);
   const [showUsbPanel, setShowUsbPanel] = useState(false);
   const [showReceivePanel, setShowReceivePanel] = useState(false);
+  const [showMiracastPanel, setShowMiracastPanel] = useState(false);
+  const [showBluetoothPanel, setShowBluetoothPanel] = useState(false);
+  const [btDevices, setBtDevices] = useState<string[]>([]);
+  const [btBusy, setBtBusy] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [usbConnected, setUsbConnected] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -335,13 +379,17 @@ export default function App() {
   const lastAutoUsbPinRef = useRef<string>('');
 
   // Receiving state (auto fullscreen when another device casts here)
-  const [receiveMode, setReceiveMode] = useState<'idle' | 'webrtc' | 'mjpeg'>('idle');
+  const [receiveMode, setReceiveMode] = useState<'idle' | 'webrtc' | 'mjpeg' | 'dlna'>('idle');
   const [receiveFrom, setReceiveFrom] = useState('');
   const [mjpegUrl, setMjpegUrl] = useState('');
+  const [dlnaUrl, setDlnaUrl] = useState('');
+  const [dlnaMediaKind, setDlnaMediaKind] = useState<'video' | 'image' | 'audio'>('video');
   const [audioStreamUrl, setAudioStreamUrl] = useState('');
   const [remoteControlUrl, setRemoteControlUrl] = useState('');
   const [touchMode, setTouchMode] = useState<boolean>(false);
   const receiveImgRef = useRef<HTMLImageElement | null>(null);
+  const dlnaVideoRef = useRef<HTMLVideoElement | null>(null);
+  const dlnaAudioRef = useRef<HTMLAudioElement | null>(null);
   const touchStateRef = useRef<{
     down: boolean;
     moved: boolean;
@@ -698,7 +746,16 @@ export default function App() {
         method: 'POST',
       }).catch(() => {});
     }
+    if (dlnaVideoRef.current) {
+      dlnaVideoRef.current.pause();
+      dlnaVideoRef.current.removeAttribute('src');
+    }
+    if (dlnaAudioRef.current) {
+      dlnaAudioRef.current.pause();
+      dlnaAudioRef.current.removeAttribute('src');
+    }
     setMjpegUrl('');
+    setDlnaUrl('');
     setAudioStreamUrl('');
     setShowToolbar(true);
     setReceiveMode('idle');
@@ -820,6 +877,59 @@ export default function App() {
       setTouchMode(false);
       setReceiveMode('idle');
       setReceiveFrom('');
+      return;
+    }
+
+    if (latestSignal.type === 'dlna:play' && latestSignal.url) {
+      try {
+        const parsed = new URL(latestSignal.url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      } catch {
+        return;
+      }
+      stopPcmAudio();
+      const kind =
+        latestSignal.mediaKind === 'image' || latestSignal.mediaKind === 'audio'
+          ? latestSignal.mediaKind
+          : 'video';
+      setMjpegUrl('');
+      setAudioStreamUrl('');
+      setRemoteControlUrl('');
+      setTouchMode(false);
+      setDlnaMediaKind(kind);
+      setDlnaUrl(latestSignal.url);
+      setReceiveFrom(latestSignal.title || latestSignal.senderName || 'DLNA');
+      setReceiveMode('dlna');
+      setShowToolbar(true);
+      setShowHelp(false);
+      setShowReceivePanel(false);
+      return;
+    }
+
+    if (latestSignal.type === 'dlna:control') {
+      const el = dlnaVideoRef.current || dlnaAudioRef.current;
+      if (latestSignal.action === 'pause') {
+        el?.pause();
+      } else if (latestSignal.action === 'play') {
+        el?.play().catch(() => {});
+      } else if (latestSignal.action === 'stop') {
+        el?.pause();
+        setDlnaUrl('');
+        setReceiveMode('idle');
+        setReceiveFrom('');
+      }
+      return;
+    }
+
+    if (latestSignal.type === 'dlna:volume' && typeof latestSignal.volume === 'number') {
+      const v = Math.max(0, Math.min(1, latestSignal.volume / 100));
+      if (dlnaVideoRef.current) dlnaVideoRef.current.volume = v;
+      if (dlnaAudioRef.current) dlnaAudioRef.current.volume = v;
+      return;
+    }
+
+    if (latestSignal.type === 'dlna:mute' && typeof latestSignal.muted === 'boolean') {
+      setIsMuted(latestSignal.muted);
       return;
     }
 
@@ -1650,6 +1760,65 @@ export default function App() {
     showToast(t.pcGuideToast, 'info');
   };
 
+  const handleOpenMiracast = async () => {
+    if (typeof window !== 'undefined' && window.AndroidTVBridge?.openSystemCastSettings) {
+      const ok = window.AndroidTVBridge.openSystemCastSettings();
+      if (ok) return;
+    }
+    if (typeof window !== 'undefined' && window.AirCastDesktop?.openWirelessDisplay) {
+      const ok = await window.AirCastDesktop.openWirelessDisplay();
+      if (ok) return;
+    }
+    setShowMiracastPanel(true);
+  };
+
+  const handleLoadBluetoothDevices = useCallback(async () => {
+    try {
+      if (window.AirCastDesktop?.getBluetoothDevices) {
+        const list = await window.AirCastDesktop.getBluetoothDevices();
+        setBtDevices(Array.isArray(list) ? list : []);
+        return;
+      }
+      if (window.AndroidTVBridge?.getBondedBluetoothDevicesJson) {
+        const raw = window.AndroidTVBridge.getBondedBluetoothDevicesJson() || '[]';
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setBtDevices(parsed.map((x) => String(x)).filter(Boolean));
+        }
+      }
+    } catch {
+      // ignore bluetooth read error
+    }
+  }, []);
+
+  const handleOpenBluetoothPanel = () => {
+    setShowBluetoothPanel(true);
+    void handleLoadBluetoothDevices();
+  };
+
+  const handleWebBluetoothPair = async () => {
+    const nav = navigator as Navigator & {
+      bluetooth?: {
+        requestDevice: (opts: { acceptAllDevices: boolean }) => Promise<{ name?: string; id?: string }>;
+      };
+    };
+    if (!nav.bluetooth?.requestDevice) {
+      showToast(t.bluetoothUnsupported, 'warning');
+      return;
+    }
+    setBtBusy(true);
+    try {
+      const dev = await nav.bluetooth.requestDevice({ acceptAllDevices: true });
+      const label = dev.name || dev.id || 'Bluetooth Device';
+      setBtDevices((prev) => (prev.includes(label) ? prev : [label, ...prev]));
+      showToast(t.bluetoothConnectedToast(label), 'success');
+    } catch {
+      // user cancelled or unavailable
+    } finally {
+      setBtBusy(false);
+    }
+  };
+
   const handleCopyText = async (key: string, value: string) => {
     try {
       if (navigator.clipboard?.writeText) {
@@ -1969,6 +2138,10 @@ export default function App() {
       if (e.key === 'Escape') {
         if (document.fullscreenElement) {
           document.exitFullscreen?.().catch(() => {});
+        } else if (showBluetoothPanel) {
+          setShowBluetoothPanel(false);
+        } else if (showMiracastPanel) {
+          setShowMiracastPanel(false);
         } else if (showReceivePanel) {
           setShowReceivePanel(false);
         } else if (showUsbPanel) {
@@ -2013,7 +2186,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showHelp, showUsbPanel, showReceivePanel, deviceName, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
+  }, [showHelp, showUsbPanel, showReceivePanel, showMiracastPanel, showBluetoothPanel, deviceName, receiveMode, showToolbar, stopReceiving, revealToolbar, adjustZoom, resetDisplay]);
 
   useEffect(() => {
     return () => {
@@ -2179,6 +2352,49 @@ export default function App() {
                 WebkitTransform: `scale(${displayZoom})`,
               }}
             />
+          )}
+
+          {receiveMode === 'dlna' && dlnaUrl && dlnaMediaKind === 'video' && (
+            <video
+              ref={dlnaVideoRef}
+              src={dlnaUrl}
+              autoPlay
+              controls
+              playsInline
+              muted={isMuted}
+              className={`ac-media ${mediaFitClass}`}
+              style={{
+                transform: `scale(${displayZoom})`,
+                WebkitTransform: `scale(${displayZoom})`,
+              }}
+            />
+          )}
+
+          {receiveMode === 'dlna' && dlnaUrl && dlnaMediaKind === 'image' && (
+            <img
+              src={dlnaUrl}
+              alt={receiveFrom}
+              draggable={false}
+              className={`ac-media ${mediaFitClass}`}
+              style={{
+                transform: `scale(${displayZoom})`,
+                WebkitTransform: `scale(${displayZoom})`,
+              }}
+            />
+          )}
+
+          {receiveMode === 'dlna' && dlnaUrl && dlnaMediaKind === 'audio' && (
+            <div className="ac-dlna-audio-card" onClick={(e) => e.stopPropagation()}>
+              <p className="ac-dlna-audio-title">{receiveFrom}</p>
+              <audio
+                ref={dlnaAudioRef}
+                src={dlnaUrl}
+                autoPlay
+                controls
+                muted={isMuted}
+                className="ac-dlna-audio-el"
+              />
+            </div>
           )}
 
           {/* Subtle Corner Show-Bar Button when toolbar is hidden */}
@@ -2429,6 +2645,25 @@ export default function App() {
             <span className="ac-btn-text-gap">{t.receiveModeBtn}</span>
             <span className="ac-receive-btn-name">{deviceName}</span>
           </button>
+
+          <div className="ac-quick-row">
+            <button
+              type="button"
+              onClick={() => void handleOpenMiracast()}
+              className="ac-quick-btn ac-quick-btn-miracast"
+            >
+              <Cast className="ac-icon-sm ac-icon-sky" />
+              <span className="ac-tool-mode-text">{t.miracastBtn}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenBluetoothPanel}
+              className="ac-quick-btn ac-quick-btn-bt"
+            >
+              <Bluetooth className="ac-icon-sm" />
+              <span className="ac-tool-mode-text">{t.bluetoothBtn}</span>
+            </button>
+          </div>
 
           <div className="ac-quick-row">
             <button
@@ -2882,6 +3117,25 @@ export default function App() {
               </div>
             </div>
 
+            {(typeof window !== 'undefined' &&
+              (window.AndroidTVBridge?.openSystemCastSettings ||
+                window.AirCastDesktop?.openWirelessDisplay)) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.AndroidTVBridge?.openSystemCastSettings) {
+                    window.AndroidTVBridge.openSystemCastSettings();
+                  } else if (window.AirCastDesktop?.openWirelessDisplay) {
+                    void window.AirCastDesktop.openWirelessDisplay();
+                  }
+                }}
+                className="ac-sec-btn"
+              >
+                <ExternalLink className="ac-icon-sm ac-icon-emerald" />
+                <span className="ac-btn-text-gap">{t.miracastBtn}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -2894,7 +3148,139 @@ export default function App() {
               <span className="ac-btn-text-gap">{t.usbBtn}</span>
             </button>
 
-            <p className="ac-receive-note">{t.receiveHint}</p>
+            <p className="ac-receive-note">
+              {(isAndroidApp || isDesktopApp) ? `${t.dlnaReadyLabel}. ` : ''}
+              {t.receiveHint}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Standalone Miracast Modal */}
+      {showMiracastPanel && (
+        <div
+          className="ac-help-backdrop"
+          onClick={() => setShowMiracastPanel(false)}
+        >
+          <div
+            className="ac-help-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="ac-help-header">
+              <h2 className="ac-help-title">{t.miracastTitle}</h2>
+              <button
+                type="button"
+                onClick={() => setShowMiracastPanel(false)}
+                aria-label={t.close}
+                className="ac-close-btn"
+              >
+                <X className="ac-icon-sm" />
+              </button>
+            </div>
+
+            <div className="ac-usb-steps">
+              <div className="ac-usb-step-gap">{t.miracastStep1}</div>
+              <div>{t.miracastStep2}</div>
+            </div>
+
+            <p className="ac-receive-note">{t.miracastBrowserHint}</p>
+
+            {(window.AndroidTVBridge?.openSystemCastSettings ||
+              window.AirCastDesktop?.openWirelessDisplay) && (
+              <button
+                type="button"
+                onClick={() => void handleOpenMiracast()}
+                className="ac-sec-btn"
+              >
+                <Cast className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-btn-text-gap">{t.miracastOpenBtn}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Standalone Bluetooth Connection Modal */}
+      {showBluetoothPanel && (
+        <div
+          className="ac-help-backdrop"
+          onClick={() => setShowBluetoothPanel(false)}
+        >
+          <div
+            className="ac-help-card ac-help-card-scroll"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="ac-help-header">
+              <h2 className="ac-help-title">{t.bluetoothTitle}</h2>
+              <button
+                type="button"
+                onClick={() => setShowBluetoothPanel(false)}
+                aria-label={t.close}
+                className="ac-close-btn"
+              >
+                <X className="ac-icon-sm" />
+              </button>
+            </div>
+
+            <span className="ac-field-label">{t.bluetoothPairedLabel}</span>
+            {btDevices.length > 0 ? (
+              <div className="ac-bt-list">
+                {btDevices.map((name) => (
+                  <div key={name} className="ac-bt-item">
+                    <Bluetooth className="ac-icon-sm ac-icon-sky" />
+                    <span className="ac-bt-name">{name}</span>
+                    <span className="ac-bt-tag">{t.bluetoothPairedTag}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="ac-usb-steps">{t.bluetoothEmpty}</div>
+            )}
+
+            {(window.AndroidTVBridge?.openBluetoothSettings ||
+              window.AirCastDesktop?.openBluetooth) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.AndroidTVBridge?.openBluetoothSettings) {
+                    window.AndroidTVBridge.openBluetoothSettings();
+                  } else if (window.AirCastDesktop?.openBluetooth) {
+                    void window.AirCastDesktop.openBluetooth();
+                  }
+                }}
+                className="ac-save-btn ac-primary-btn-full"
+              >
+                <Bluetooth className="ac-icon-sm" />
+                <span className="ac-btn-text-gap">{t.bluetoothOpenSettings}</span>
+              </button>
+            )}
+
+            {window.AndroidTVBridge?.openUsbTetheringSettings && (
+              <button
+                type="button"
+                onClick={() => window.AndroidTVBridge?.openUsbTetheringSettings?.()}
+                className="ac-sec-btn"
+              >
+                <ExternalLink className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-btn-text-gap">{t.bluetoothTetherBtn}</span>
+              </button>
+            )}
+
+            {!isAndroidApp && (
+              <button
+                type="button"
+                disabled={btBusy}
+                onClick={() => void handleWebBluetoothPair()}
+                className="ac-sec-btn"
+              >
+                <Bluetooth className="ac-icon-sm ac-icon-sky" />
+                <span className="ac-btn-text-gap">
+                  {btBusy ? '...' : t.bluetoothScanWeb}
+                </span>
+              </button>
+            )}
+
+            <p className="ac-receive-note">{t.bluetoothNote}</p>
           </div>
         </div>
       )}

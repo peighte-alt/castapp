@@ -112,7 +112,9 @@ export function generateAndroidManifest(config: AndroidProjectConfig): string {
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />${bootPermission}
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />${bootPermission}
 
     <!-- Android TV Leanback support (non-required so it also installs on TV boxes/phones) -->
     <uses-feature
@@ -179,6 +181,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.UiModeManager
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
@@ -215,6 +218,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -284,14 +288,14 @@ ${keepAwakeFlag}
         } catch (_: Throwable) {
             false
         }
-        if (serverStarted) {
-            localServer = server
-        }
-
         val defaultName = listOf(Build.MANUFACTURER, Build.MODEL)
             .filter { it.isNotBlank() }
             .joinToString(" ")
             .ifBlank { "Android Device" }
+        server.setFriendlyName(defaultName)
+        if (serverStarted) {
+            localServer = server
+        }
         val isTv = try {
             val uiMode = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
             uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
@@ -752,6 +756,7 @@ ${keepAwakeFlag}
         @JavascriptInterface
         fun updateDiscoveryInfo(name: String, deviceType: String, pin: String) {
             activity.lanDiscovery?.updateSelf(name, deviceType, pin)
+            activity.localServer?.setFriendlyName(name)
         }
 
         @JavascriptInterface
@@ -855,6 +860,57 @@ ${keepAwakeFlag}
                 }
             }
         }
+
+        @JavascriptInterface
+        fun openBluetoothSettings(): Boolean {
+            return try {
+                val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(intent)
+                true
+            } catch (_: Throwable) {
+                try {
+                    val fallback = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(fallback)
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getBondedBluetoothDevicesJson(): String {
+            return try {
+                if (Build.VERSION.SDK_INT >= 31 &&
+                    ContextCompat.checkSelfPermission(
+                        activity,
+                        Manifest.permission.BLUETOOTH_CONNECT
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    return "[]"
+                }
+                val mgr = activity.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                val bonded = mgr?.adapter?.bondedDevices ?: emptySet()
+                val arr = JSONArray()
+                for (dev in bonded) {
+                    val name = try {
+                        dev.name?.trim().orEmpty()
+                    } catch (_: SecurityException) {
+                        ""
+                    }
+                    if (name.isNotEmpty()) {
+                        arr.put(name)
+                    }
+                }
+                arr.toString()
+            } catch (_: Throwable) {
+                "[]"
+            }
+        }
     }
 }
 `;
@@ -875,16 +931,23 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.net.URLDecoder
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
 import java.util.Collections
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
@@ -1069,9 +1132,45 @@ class LocalLanServer(
         Thread(runnable, "AirCast-LAN-Worker").apply { isDaemon = true }
     })
 
+    private val dlnaUdn: String = UUID.randomUUID().toString()
+    private val dlnaAvType = "urn:schemas-upnp-org:service:AVTransport:1"
+    private val dlnaRcType = "urn:schemas-upnp-org:service:RenderingControl:1"
+    private val dlnaCmType = "urn:schemas-upnp-org:service:ConnectionManager:1"
+    private val dlnaDevType = "urn:schemas-upnp-org:device:MediaRenderer:1"
+    private var ssdpSocket: MulticastSocket? = null
+    private var dlnaMulticastLock: WifiManager.MulticastLock? = null
+
+    @Volatile
+    private var friendlyName: String = "AirCast Receiver"
+
+    @Volatile
+    private var dlnaUri: String = ""
+
+    @Volatile
+    private var dlnaMeta: String = ""
+
+    @Volatile
+    private var dlnaState: String = "STOPPED"
+
+    @Volatile
+    private var dlnaVolume: Int = 100
+
+    @Volatile
+    private var dlnaMute: Int = 0
+
     @Volatile
     var port: Int = preferredPort
         private set
+
+    fun setFriendlyName(name: String) {
+        val clean = name.trim().take(48)
+        if (clean.isEmpty()) return
+        val changed = clean != friendlyName
+        friendlyName = clean
+        if (changed && running.get()) {
+            executor.execute { sendSsdpNotify("ssdp:alive") }
+        }
+    }
 
     fun isRunning(): Boolean = running.get()
 
@@ -1105,11 +1204,13 @@ class LocalLanServer(
             }
         }, "AirCast-LAN-Accept").apply { isDaemon = true }
         acceptThread.start()
+        startDlnaSsdp()
         return true
     }
 
     fun stop() {
         if (!running.getAndSet(false)) return
+        stopDlnaSsdp()
         try {
             serverSocket?.close()
         } catch (_: IOException) {
@@ -1226,7 +1327,13 @@ class LocalLanServer(
                 }
 
                 if (rawPath == "/api/mirror/stop" && (method == "POST" || method == "GET")) {
+                    dlnaState = "STOPPED"
                     handleMirrorStop(queryParams["pin"], queryParams["by"], output)
+                    break
+                }
+
+                if (rawPath.startsWith("/dlna/")) {
+                    handleDlnaRequest(method, rawPath, headers, input, output)
                     break
                 }
 
@@ -2139,6 +2246,417 @@ class LocalLanServer(
         if (!obj.has(key) || obj.isNull(key)) return fallback
         val value = obj.optString(key, "").trim()
         return if (value.isEmpty()) fallback else value
+    }
+
+    private fun broadcastEvent(obj: JSONObject) {
+        val text = obj.toString()
+        for (client in allClients) {
+            if (!client.closed) {
+                client.sendText(text)
+            }
+        }
+    }
+
+    private fun escapeXml(raw: String): String {
+        return raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\\"", "&quot;")
+            .replace("'", "&apos;")
+    }
+
+    private fun unescapeXml(raw: String): String {
+        return raw
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\\"")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&")
+    }
+
+    private fun extractXmlTag(xml: String, tagName: String): String {
+        val regex = Regex("<(?:[a-zA-Z0-9_-]+:)?\$tagName[^>]*>([\\\\s\\\\S]*?)</(?:[a-zA-Z0-9_-]+:)?\$tagName>", RegexOption.IGNORE_CASE)
+        return regex.find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
+
+    private fun isAllowedMediaUrl(raw: String): Boolean {
+        return try {
+            val u = URL(raw.trim())
+            u.protocol == "http" || u.protocol == "https"
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun detectMediaKind(url: String, metaXml: String): String {
+        val cls = extractXmlTag(metaXml, "class").lowercase(Locale.US)
+        if (cls.contains("imageitem")) return "image"
+        if (cls.contains("audioitem")) return "audio"
+        if (cls.contains("videoitem")) return "video"
+        val clean = url.substringBefore("?").lowercase(Locale.US)
+        if (clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".png") || clean.endsWith(".webp") || clean.endsWith(".gif")) {
+            return "image"
+        }
+        if (clean.endsWith(".mp3") || clean.endsWith(".wav") || clean.endsWith(".aac") || clean.endsWith(".flac") || clean.endsWith(".ogg") || clean.endsWith(".m4a")) {
+            return "audio"
+        }
+        return "video"
+    }
+
+    private fun sendXml(output: OutputStream, status: String, xml: String, includeBody: Boolean = true) {
+        val bytes = xml.toByteArray(Charsets.UTF_8)
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(status).append("\\r\\n")
+        sb.append("Content-Type: text/xml; charset=\\"utf-8\\"\\r\\n")
+        sb.append("Content-Length: ").append(bytes.size).append("\\r\\n")
+        sb.append("Cache-Control: no-cache\\r\\n")
+        sb.append("Connection: close\\r\\n")
+        sb.append("Access-Control-Allow-Origin: *\\r\\n")
+        sb.append("Access-Control-Allow-Methods: GET, POST, OPTIONS, SUBSCRIBE, UNSUBSCRIBE\\r\\n")
+        sb.append("Access-Control-Allow-Headers: Content-Type, SOAPACTION, SID, TIMEOUT, NT, CALLBACK\\r\\n")
+        sb.append("\\r\\n")
+        output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+        if (includeBody && bytes.isNotEmpty()) {
+            output.write(bytes)
+        }
+        output.flush()
+    }
+
+    private fun soapEnvelope(serviceType: String, actionName: String, innerXml: String): String {
+        return "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?>" +
+            "<s:Envelope xmlns:s=\\"http://schemas.xmlsoap.org/soap/envelope/\\" s:encodingStyle=\\"http://schemas.xmlsoap.org/soap/encoding/\\">" +
+            "<s:Body><u:\$actionName" + "Response xmlns:u=\\"\$serviceType\\">\$innerXml</u:\$actionName" + "Response></s:Body></s:Envelope>"
+    }
+
+    private fun handleDlnaRequest(
+        method: String,
+        rawPath: String,
+        headers: Map<String, String>,
+        input: InputStream,
+        output: OutputStream
+    ) {
+        if (method == "OPTIONS") {
+            sendXml(output, "204 No Content", "", includeBody = false)
+            return
+        }
+        if (method == "SUBSCRIBE" || method == "UNSUBSCRIBE") {
+            val sid = headers["sid"] ?: "uuid:\${UUID.randomUUID()}"
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 200 OK\\r\\n")
+            sb.append("SID: ").append(sid).append("\\r\\n")
+            sb.append("TIMEOUT: Second-1800\\r\\n")
+            sb.append("Content-Length: 0\\r\\n")
+            sb.append("Connection: close\\r\\n\\r\\n")
+            output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+            return
+        }
+        if (method == "GET" || method == "HEAD") {
+            val includeBody = method == "GET"
+            when (rawPath) {
+                "/dlna/description.xml" -> {
+                    val host = headers["host"] ?: "\${getLocalLanIps(context).firstOrNull() ?: "127.0.0.1"}:\$port"
+                    val name = escapeXml(friendlyName)
+                    val xml = buildString {
+                        append("<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?>")
+                        append("<root xmlns=\\"urn:schemas-upnp-org:device-1-0\\">")
+                        append("<specVersion><major>1</major><minor>0</minor></specVersion>")
+                        append("<URLBase>http://").append(escapeXml(host)).append("</URLBase>")
+                        append("<device><deviceType>").append(dlnaDevType).append("</deviceType>")
+                        append("<friendlyName>").append(name).append("</friendlyName>")
+                        append("<manufacturer>AirCast</manufacturer>")
+                        append("<modelName>AirCast DLNA Renderer</modelName>")
+                        append("<UDN>uuid:").append(dlnaUdn).append("</UDN><serviceList>")
+                        append("<service><serviceType>").append(dlnaAvType).append("</serviceType><serviceId>urn:upnp-org:serviceId:AVTransport</serviceId><SCPDURL>/dlna/AVTransport.xml</SCPDURL><controlURL>/dlna/AVTransport/control</controlURL><eventSubURL>/dlna/AVTransport/event</eventSubURL></service>")
+                        append("<service><serviceType>").append(dlnaRcType).append("</serviceType><serviceId>urn:upnp-org:serviceId:RenderingControl</serviceId><SCPDURL>/dlna/RenderingControl.xml</SCPDURL><controlURL>/dlna/RenderingControl/control</controlURL><eventSubURL>/dlna/RenderingControl/event</eventSubURL></service>")
+                        append("<service><serviceType>").append(dlnaCmType).append("</serviceType><serviceId>urn:upnp-org:serviceId:ConnectionManager</serviceId><SCPDURL>/dlna/ConnectionManager.xml</SCPDURL><controlURL>/dlna/ConnectionManager/control</controlURL><eventSubURL>/dlna/ConnectionManager/event</eventSubURL></service>")
+                        append("</serviceList></device></root>")
+                    }
+                    sendXml(output, "200 OK", xml, includeBody)
+                }
+                "/dlna/AVTransport.xml" -> {
+                    val xml = "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?><scpd xmlns=\\"urn:schemas-upnp-org:service-1-0\\"><specVersion><major>1</major><minor>0</minor></specVersion><actionList>" +
+                        "<action><name>SetAVTransportURI</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument><argument><name>CurrentURI</name><direction>in</direction><relatedStateVariable>AVTransportURI</relatedStateVariable></argument><argument><name>CurrentURIMetaData</name><direction>in</direction><relatedStateVariable>AVTransportURIMetaData</relatedStateVariable></argument></argumentList></action>" +
+                        "<action><name>Play</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument><argument><name>Speed</name><direction>in</direction><relatedStateVariable>TransportPlaySpeed</relatedStateVariable></argument></argumentList></action>" +
+                        "<action><name>Pause</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument></argumentList></action>" +
+                        "<action><name>Stop</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument></argumentList></action>" +
+                        "<action><name>GetTransportInfo</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument><argument><name>CurrentTransportState</name><direction>out</direction><relatedStateVariable>TransportState</relatedStateVariable></argument><argument><name>CurrentTransportStatus</name><direction>out</direction><relatedStateVariable>TransportStatus</relatedStateVariable></argument><argument><name>CurrentSpeed</name><direction>out</direction><relatedStateVariable>TransportPlaySpeed</relatedStateVariable></argument></argumentList></action>" +
+                        "<action><name>GetPositionInfo</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument><argument><name>TrackURI</name><direction>out</direction><relatedStateVariable>AVTransportURI</relatedStateVariable></argument></argumentList></action>" +
+                        "</actionList><serviceStateTable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>AVTransportURI</name><dataType>string</dataType></stateVariable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>AVTransportURIMetaData</name><dataType>string</dataType></stateVariable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>TransportState</name><dataType>string</dataType></stateVariable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>TransportStatus</name><dataType>string</dataType></stateVariable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>TransportPlaySpeed</name><dataType>string</dataType></stateVariable>" +
+                        "</serviceStateTable></scpd>"
+                    sendXml(output, "200 OK", xml, includeBody)
+                }
+                "/dlna/RenderingControl.xml" -> {
+                    val xml = "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?><scpd xmlns=\\"urn:schemas-upnp-org:service-1-0\\"><specVersion><major>1</major><minor>0</minor></specVersion><actionList>" +
+                        "<action><name>GetVolume</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument><argument><name>CurrentVolume</name><direction>out</direction><relatedStateVariable>Volume</relatedStateVariable></argument></argumentList></action>" +
+                        "<action><name>SetVolume</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument><argument><name>DesiredVolume</name><direction>in</direction><relatedStateVariable>Volume</relatedStateVariable></argument></argumentList></action>" +
+                        "<action><name>GetMute</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument><argument><name>CurrentMute</name><direction>out</direction><relatedStateVariable>Mute</relatedStateVariable></argument></argumentList></action>" +
+                        "<action><name>SetMute</name><argumentList><argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument><argument><name>DesiredMute</name><direction>in</direction><relatedStateVariable>Mute</relatedStateVariable></argument></argumentList></action>" +
+                        "</actionList><serviceStateTable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>Volume</name><dataType>ui2</dataType></stateVariable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>Mute</name><dataType>boolean</dataType></stateVariable>" +
+                        "</serviceStateTable></scpd>"
+                    sendXml(output, "200 OK", xml, includeBody)
+                }
+                "/dlna/ConnectionManager.xml" -> {
+                    val xml = "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?><scpd xmlns=\\"urn:schemas-upnp-org:service-1-0\\"><specVersion><major>1</major><minor>0</minor></specVersion><actionList>" +
+                        "<action><name>GetProtocolInfo</name><argumentList><argument><name>Source</name><direction>out</direction><relatedStateVariable>SourceProtocolInfo</relatedStateVariable></argument><argument><name>Sink</name><direction>out</direction><relatedStateVariable>SinkProtocolInfo</relatedStateVariable></argument></argumentList></action>" +
+                        "</actionList><serviceStateTable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>SourceProtocolInfo</name><dataType>string</dataType></stateVariable>" +
+                        "<stateVariable sendEvents=\\"no\\"><name>SinkProtocolInfo</name><dataType>string</dataType></stateVariable>" +
+                        "</serviceStateTable></scpd>"
+                    sendXml(output, "200 OK", xml, includeBody)
+                }
+                else -> sendXml(output, "404 Not Found", "", includeBody = false)
+            }
+            return
+        }
+        if (method == "POST") {
+            val contentLen = headers["content-length"]?.toIntOrNull() ?: 0
+            if (contentLen < 0 || contentLen > 128 * 1024) {
+                sendXml(output, "400 Bad Request", "", includeBody = false)
+                return
+            }
+            val bodyBytes = ByteArray(contentLen)
+            if (contentLen > 0 && !readExact(input, bodyBytes, contentLen)) {
+                sendXml(output, "400 Bad Request", "", includeBody = false)
+                return
+            }
+            val body = String(bodyBytes, Charsets.UTF_8)
+            val soapHdr = headers["soapaction"].orEmpty().replace("\\"", "").replace("'", "")
+            val action = if (soapHdr.contains("#")) soapHdr.substringAfter("#").trim() else ""
+            when (rawPath) {
+                "/dlna/AVTransport/control" -> {
+                    when (action) {
+                        "SetAVTransportURI" -> {
+                            val uri = unescapeXml(extractXmlTag(body, "CurrentURI"))
+                            val meta = unescapeXml(extractXmlTag(body, "CurrentURIMetaData"))
+                            if (isAllowedMediaUrl(uri)) {
+                                val kind = detectMediaKind(uri, meta)
+                                val title = unescapeXml(extractXmlTag(meta, "title")).take(64).ifEmpty { "DLNA Cast" }
+                                dlnaUri = uri
+                                dlnaMeta = meta
+                                dlnaState = "PLAYING"
+                                broadcastEvent(
+                                    JSONObject()
+                                        .put("type", "dlna:play")
+                                        .put("url", uri)
+                                        .put("title", title)
+                                        .put("mediaKind", kind)
+                                        .put("senderName", title)
+                                )
+                            }
+                            sendXml(output, "200 OK", soapEnvelope(dlnaAvType, "SetAVTransportURI", ""))
+                        }
+                        "Play" -> {
+                            if (dlnaUri.isNotEmpty()) {
+                                dlnaState = "PLAYING"
+                                broadcastEvent(JSONObject().put("type", "dlna:control").put("action", "play"))
+                            }
+                            sendXml(output, "200 OK", soapEnvelope(dlnaAvType, "Play", ""))
+                        }
+                        "Pause" -> {
+                            dlnaState = "PAUSED_PLAYBACK"
+                            broadcastEvent(JSONObject().put("type", "dlna:control").put("action", "pause"))
+                            sendXml(output, "200 OK", soapEnvelope(dlnaAvType, "Pause", ""))
+                        }
+                        "Stop" -> {
+                            dlnaState = "STOPPED"
+                            broadcastEvent(JSONObject().put("type", "dlna:control").put("action", "stop"))
+                            sendXml(output, "200 OK", soapEnvelope(dlnaAvType, "Stop", ""))
+                        }
+                        "GetTransportInfo" -> sendXml(
+                            output,
+                            "200 OK",
+                            soapEnvelope(
+                                dlnaAvType,
+                                "GetTransportInfo",
+                                "<CurrentTransportState>\$dlnaState</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>"
+                            )
+                        )
+                        "GetPositionInfo" -> sendXml(
+                            output,
+                            "200 OK",
+                            soapEnvelope(
+                                dlnaAvType,
+                                "GetPositionInfo",
+                                "<Track>\${if (dlnaUri.isNotEmpty()) 1 else 0}</Track><TrackDuration>00:00:00</TrackDuration><TrackURI>\${escapeXml(dlnaUri)}</TrackURI><RelTime>00:00:00</RelTime><AbsTime>00:00:00</AbsTime>"
+                            )
+                        )
+                        "GetMediaInfo" -> sendXml(
+                            output,
+                            "200 OK",
+                            soapEnvelope(
+                                dlnaAvType,
+                                "GetMediaInfo",
+                                "<NrTracks>\${if (dlnaUri.isNotEmpty()) 1 else 0}</NrTracks><MediaDuration>00:00:00</MediaDuration><CurrentURI>\${escapeXml(dlnaUri)}</CurrentURI><CurrentURIMetaData>\${escapeXml(dlnaMeta)}</CurrentURIMetaData>"
+                            )
+                        )
+                        else -> sendXml(output, "200 OK", soapEnvelope(dlnaAvType, action.ifEmpty { "Action" }, ""))
+                    }
+                }
+                "/dlna/RenderingControl/control" -> {
+                    when (action) {
+                        "GetVolume" -> sendXml(output, "200 OK", soapEnvelope(dlnaRcType, "GetVolume", "<CurrentVolume>\$dlnaVolume</CurrentVolume>"))
+                        "SetVolume" -> {
+                            val v = extractXmlTag(body, "DesiredVolume").toIntOrNull()?.coerceIn(0, 100) ?: 100
+                            dlnaVolume = v
+                            broadcastEvent(JSONObject().put("type", "dlna:volume").put("volume", v))
+                            sendXml(output, "200 OK", soapEnvelope(dlnaRcType, "SetVolume", ""))
+                        }
+                        "GetMute" -> sendXml(output, "200 OK", soapEnvelope(dlnaRcType, "GetMute", "<CurrentMute>\$dlnaMute</CurrentMute>"))
+                        "SetMute" -> {
+                            val raw = extractXmlTag(body, "DesiredMute").lowercase(Locale.US)
+                            dlnaMute = if (raw == "1" || raw == "true") 1 else 0
+                            broadcastEvent(JSONObject().put("type", "dlna:mute").put("muted", dlnaMute == 1))
+                            sendXml(output, "200 OK", soapEnvelope(dlnaRcType, "SetMute", ""))
+                        }
+                        else -> sendXml(output, "200 OK", soapEnvelope(dlnaRcType, action.ifEmpty { "Action" }, ""))
+                    }
+                }
+                "/dlna/ConnectionManager/control" -> {
+                    when (action) {
+                        "GetProtocolInfo" -> sendXml(
+                            output,
+                            "200 OK",
+                            soapEnvelope(
+                                dlnaCmType,
+                                "GetProtocolInfo",
+                                "<Source></Source><Sink>http-get:*:video/mp4:*,http-get:*:video/webm:*,http-get:*:video/*:*,http-get:*:image/jpeg:*,http-get:*:image/png:*,http-get:*:image/*:*,http-get:*:audio/mpeg:*,http-get:*:audio/*:*</Sink>"
+                            )
+                        )
+                        "GetCurrentConnectionIDs" -> sendXml(output, "200 OK", soapEnvelope(dlnaCmType, "GetCurrentConnectionIDs", "<ConnectionIDs>0</ConnectionIDs>"))
+                        else -> sendXml(output, "200 OK", soapEnvelope(dlnaCmType, action.ifEmpty { "Action" }, "<RcsID>0</RcsID><AVTransportID>0</AVTransportID><Status>OK</Status>"))
+                    }
+                }
+                else -> sendXml(output, "404 Not Found", "", includeBody = false)
+            }
+            return
+        }
+        sendXml(output, "405 Method Not Allowed", "", includeBody = false)
+    }
+
+    private fun ssdpTargets(): List<Pair<String, String>> {
+        return listOf(
+            "upnp:rootdevice" to "uuid:\$dlnaUdn::upnp:rootdevice",
+            "uuid:\$dlnaUdn" to "uuid:\$dlnaUdn",
+            dlnaDevType to "uuid:\$dlnaUdn::\$dlnaDevType",
+            dlnaAvType to "uuid:\$dlnaUdn::\$dlnaAvType",
+            dlnaRcType to "uuid:\$dlnaUdn::\$dlnaRcType",
+            dlnaCmType to "uuid:\$dlnaUdn::\$dlnaCmType"
+        )
+    }
+
+    private fun sendSsdpNotify(nts: String) {
+        val sock = ssdpSocket ?: return
+        val ip = getLocalLanIps(context).firstOrNull() ?: return
+        val loc = "http://\$ip:\$port/dlna/description.xml"
+        val group = try {
+            InetAddress.getByName("239.255.255.250")
+        } catch (_: Throwable) {
+            return
+        }
+        for ((nt, usn) in ssdpTargets()) {
+            val msg = "NOTIFY * HTTP/1.1\\r\\nHOST: 239.255.255.250:1900\\r\\nCACHE-CONTROL: max-age=1800\\r\\nLOCATION: \$loc\\r\\nNT: \$nt\\r\\nNTS: \$nts\\r\\nUSN: \$usn\\r\\nSERVER: AirCast/1.1 UPnP/1.0 DLNA/1.5\\r\\n\\r\\n"
+            val bytes = msg.toByteArray(Charsets.UTF_8)
+            try {
+                sock.send(DatagramPacket(bytes, bytes.size, group, 1900))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun startDlnaSsdp() {
+        val listenThread = Thread({
+            try {
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val lock = wm?.createMulticastLock("AirCastDlnaLock")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+                dlnaMulticastLock = lock
+                val socket = MulticastSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress("0.0.0.0", 1900))
+                    try {
+                        joinGroup(InetAddress.getByName("239.255.255.250"))
+                    } catch (_: Throwable) {
+                    }
+                    timeToLive = 4
+                }
+                ssdpSocket = socket
+                sendSsdpNotify("ssdp:alive")
+                val buf = ByteArray(2048)
+                val dateFmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("GMT")
+                }
+                while (running.get()) {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    socket.receive(pkt)
+                    val text = String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8)
+                    if (!text.startsWith("M-SEARCH", ignoreCase = true)) continue
+                    val stLine = text.split("\\r\\n").firstOrNull { it.startsWith("ST:", ignoreCase = true) } ?: continue
+                    val st = stLine.substringAfter(":").trim()
+                    val ip = getLocalLanIps(context).firstOrNull() ?: continue
+                    val loc = "http://\$ip:\$port/dlna/description.xml"
+                    val matched = if (st.equals("ssdp:all", ignoreCase = true)) {
+                        ssdpTargets()
+                    } else {
+                        ssdpTargets().filter { it.first.equals(st, ignoreCase = true) }
+                    }
+                    if (matched.isEmpty()) continue
+                    val dateStr = dateFmt.format(Date())
+                    for ((nt, usn) in matched) {
+                        val reply = "HTTP/1.1 200 OK\\r\\nCACHE-CONTROL: max-age=1800\\r\\nDATE: \$dateStr\\r\\nEXT:\\r\\nLOCATION: \$loc\\r\\nSERVER: AirCast/1.1 UPnP/1.0 DLNA/1.5\\r\\nST: \$nt\\r\\nUSN: \$usn\\r\\n\\r\\n"
+                        val rb = reply.toByteArray(Charsets.UTF_8)
+                        try {
+                            socket.send(DatagramPacket(rb, rb.size, pkt.address, pkt.port))
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }, "AirCast-DLNA-SSDP").apply { isDaemon = true }
+        listenThread.start()
+
+        val announceThread = Thread({
+            while (running.get()) {
+                try {
+                    Thread.sleep(30000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (running.get()) sendSsdpNotify("ssdp:alive")
+            }
+        }, "AirCast-DLNA-Announce").apply { isDaemon = true }
+        announceThread.start()
+    }
+
+    private fun stopDlnaSsdp() {
+        try {
+            sendSsdpNotify("ssdp:byebye")
+        } catch (_: Throwable) {
+        }
+        try {
+            ssdpSocket?.close()
+        } catch (_: Throwable) {
+        }
+        ssdpSocket = null
+        try {
+            dlnaMulticastLock?.release()
+        } catch (_: Throwable) {
+        }
+        dlnaMulticastLock = null
     }
 }
 `;

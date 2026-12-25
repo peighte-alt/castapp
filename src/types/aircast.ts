@@ -90,6 +90,8 @@ declare global {
       openUsbTetheringSettings?: () => boolean;
       savePcUsbLauncherToDownloads?: () => boolean;
       openSystemCastSettings?: () => boolean;
+      openBluetoothSettings?: () => boolean;
+      getBondedBluetoothDevicesJson?: () => string;
     };
     AirCastDesktop?: {
       isDesktopApp?: boolean;
@@ -128,6 +130,9 @@ declare global {
       getControlUrl?: (targetBase: string) => Promise<string>;
       setTouchEnabled?: (enabled: boolean) => Promise<{ ok: boolean; enabled?: boolean }>;
       createDesktopShortcut?: () => Promise<{ ok: boolean; path?: string; existed?: boolean; error?: string }>;
+      openWirelessDisplay?: () => Promise<boolean>;
+      openBluetooth?: () => Promise<boolean>;
+      getBluetoothDevices?: () => Promise<string[]>;
       updateDiscoveryInfo?: (name: string, deviceType: string, pin: string) => void;
       openExternal?: (url: string) => void;
     };

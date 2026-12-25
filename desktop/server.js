@@ -5,6 +5,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const dgram = require('node:dgram');
 const { execFile } = require('node:child_process');
+const { createDlnaRenderer } = require('./dlnaServer');
 
 const DISCOVERY_PORT = 45678;
 const BEACON_INTERVAL_MS = 2000;
@@ -287,9 +288,13 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
 
   function updateDiscoveryInfo(info) {
     if (!info || typeof info !== 'object') return;
+    const prevName = selfName;
     if (info.name) selfName = String(info.name).trim().slice(0, 48) || selfName;
     if (info.deviceType) selfDeviceType = String(info.deviceType).trim().slice(0, 16) || 'computer';
     if (info.pin) selfPin = normalizePin(info.pin) || selfPin;
+    if (dlna && selfName !== prevName) {
+      dlna.announce();
+    }
   }
 
   function getPeersList() {
@@ -440,6 +445,10 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
     } catch {}
   }
 
+  function broadcastAll(obj) {
+    for (const s of clients) sendWs(s, obj);
+  }
+
   function broadcastRooms() {
     const list = Array.from(rooms.values()).map((r) => ({
       pin: r.pin,
@@ -448,8 +457,15 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
       deviceType: r.deviceType,
       createdAt: r.createdAt,
     }));
-    for (const s of clients) sendWs(s, { type: 'rooms:list', rooms: list });
+    broadcastAll({ type: 'rooms:list', rooms: list });
   }
+
+  const dlna = createDlnaRenderer({
+    getName: () => selfName,
+    getPort: () => activePort,
+    getLocalIps: getLocalAddresses,
+    onEvent: (evt) => broadcastAll(evt),
+  });
 
   function getCh(pin) {
     let ch = channels.get(pin);
@@ -490,6 +506,11 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
   const server = http.createServer(async (req, res) => {
     const parsed = new URL(req.url || '/', 'http://127.0.0.1');
     const p = parsed.pathname;
+
+    if (p.startsWith('/dlna/')) {
+      const handled = await dlna.handleRequest(req, res, p);
+      if (handled) return;
+    }
 
     if (p.startsWith('/api/')) {
       for (const [k, v] of Object.entries(CORS_HEADERS)) res.setHeader(k, v);
@@ -746,6 +767,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         const room = rooms.get(pin);
         sendWs(room && room.receiver, { type: 'mirror:stopped', pin });
       }
+      dlna.setTransportStopped();
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -1011,6 +1033,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
           const addr = server.address();
           activePort = addr && typeof addr === 'object' ? addr.port : preferredPort;
           startUdpDiscovery();
+          dlna.start();
           resolve(activePort);
         });
       };
@@ -1021,6 +1044,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
   function stop() {
     if (beaconTimer) clearInterval(beaconTimer);
     if (usbTimer) clearInterval(usbTimer);
+    try { dlna.stop(); } catch {}
     try { udpSocket && udpSocket.close(); } catch {}
     for (const pin of Array.from(channels.keys())) cleanupChannel(pin, 'sender');
     try { server.close(); } catch {}

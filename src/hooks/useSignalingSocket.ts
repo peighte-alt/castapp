@@ -14,6 +14,12 @@ export interface SignalMessage {
   hasAudio?: boolean;
   sampleRate?: number;
   channels?: number;
+  url?: string;
+  title?: string;
+  mediaKind?: string;
+  action?: string;
+  volume?: number;
+  muted?: boolean;
   payload?: unknown;
   rooms?: ActiveRoom[];
   message?: string;

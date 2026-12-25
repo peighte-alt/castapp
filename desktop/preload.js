@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld('AirCastDesktop', {
   getControlUrl: (targetBase) => ipcRenderer.invoke('aircast:get-control-url', targetBase),
   setTouchEnabled: (enabled) => ipcRenderer.invoke('aircast:set-touch-enabled', enabled),
   createDesktopShortcut: () => ipcRenderer.invoke('aircast:create-shortcut'),
+  openWirelessDisplay: () => ipcRenderer.invoke('aircast:open-wireless-display'),
+  openBluetooth: () => ipcRenderer.invoke('aircast:open-bluetooth'),
+  getBluetoothDevices: () => ipcRenderer.invoke('aircast:get-bluetooth-devices'),
   updateDiscoveryInfo: (name, deviceType, pin) =>
     ipcRenderer.send('aircast:update-discovery', { name, deviceType, pin }),
   openExternal: (url) => ipcRenderer.send('aircast:open-external', url),

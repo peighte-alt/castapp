@@ -2,6 +2,7 @@ const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, screen, session, s
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
 const { createAirCastServer } = require('./server');
 const { createWindowsInput } = require('./windowsInput');
 
@@ -250,6 +251,64 @@ if (!gotLock) {
         return { ok: true, enabled: winInput ? winInput.isEnabled() : false };
       });
       ipcMain.handle('aircast:create-shortcut', () => createDesktopShortcut(true));
+      ipcMain.handle('aircast:open-wireless-display', async () => {
+        if (process.platform !== 'win32') return false;
+        try {
+          await shell.openExternal('ms-settings:projecting-to-this-pc');
+          return true;
+        } catch {
+          try {
+            await shell.openExternal('ms-settings:displays');
+            return true;
+          } catch {
+            return false;
+          }
+        }
+      });
+      ipcMain.handle('aircast:open-bluetooth', async () => {
+        if (process.platform !== 'win32') return false;
+        try {
+          await shell.openExternal('ms-settings:bluetooth');
+          return true;
+        } catch {
+          try {
+            await shell.openExternal('ms-settings:connecteddevices');
+            return true;
+          } catch {
+            return false;
+          }
+        }
+      });
+      ipcMain.handle('aircast:get-bluetooth-devices', async () => {
+        if (process.platform !== 'win32') return [];
+        return new Promise((resolve) => {
+          execFile(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              'Get-PnpDevice -Class Bluetooth -Status OK -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty FriendlyName',
+            ],
+            { timeout: 3000, windowsHide: true },
+            (err, stdout) => {
+              if (err || !stdout) {
+                resolve([]);
+                return;
+              }
+              const list = Array.from(
+                new Set(
+                  String(stdout)
+                    .split(/\r?\n/)
+                    .map((s) => s.trim())
+                    .filter((s) => s && !/^(microsoft bluetooth|bluetooth device|rfcomm)/i.test(s))
+                )
+              ).slice(0, 16);
+              resolve(list);
+            }
+          );
+        });
+      });
       ipcMain.on('aircast:update-discovery', (_evt, info) => {
         if (localServer) localServer.updateDiscoveryInfo(info);
       });
