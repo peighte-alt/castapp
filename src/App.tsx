@@ -107,6 +107,12 @@ const COPY = {
     usbStep2: 'ចុចប៊ូតុង ⇄ លើរបាខាងលើដើម្បីប្តូរទិស (PC ⇄ Tablet) បានគ្រប់ពេល។',
     usbDirectReady: 'USB ADB រួចរាល់...',
     usbDirectNotFound: 'សូមដោតខ្សែ USB-A ទៅ USB-C និងបើក USB Debugging លើ Tablet។',
+    usbStatusAdbMissing: 'រកមិនឃើញ ADB ក្នុងកម្មវិធី — សូមដំឡើង AirCast PC កំណែថ្មី',
+    usbStatusStarting: 'កំពុងចាប់ផ្តើម ADB...',
+    usbStatusUnauthorized: 'រកឃើញ Tablet — សូមចុច "Allow" លើអេក្រង់ Tablet',
+    usbStatusOffline: 'តំណ USB គាំង — សូមដកដោតខ្សែឡើងវិញ ឬបិទ/បើក USB Debugging',
+    usbStatusDebuggingOff: 'រកឃើញខ្សែ USB — សូមបើក USB Debugging លើ Tablet',
+    usbStatusAppStarting: 'រកឃើញ Tablet — កំពុងបើកកម្មវិធីលើ Tablet...',
     usbDetectedToast: (name: string) => `USB: ${name}`,
     usbRemovedToast: 'បានដកខ្សែ USB',
     usbSwapDir: 'ប្តូរទិស PC ⇄ Tablet',
@@ -203,6 +209,12 @@ const COPY = {
     usbStep2: 'Flip direction anytime (PC ⇄ Tablet) with the ⇄ button on the top bar.',
     usbDirectReady: 'USB ADB ready...',
     usbDirectNotFound: 'Plug in USB-A to USB-C with USB Debugging enabled.',
+    usbStatusAdbMissing: 'ADB missing in app — install latest AirCast PC',
+    usbStatusStarting: 'Starting ADB service...',
+    usbStatusUnauthorized: 'Tablet found — tap "Allow" on Tablet screen',
+    usbStatusOffline: 'USB link stuck — replug cable or toggle USB Debugging',
+    usbStatusDebuggingOff: 'USB cable found — enable USB Debugging on Tablet',
+    usbStatusAppStarting: 'Tablet found — launching app on Tablet...',
     usbDetectedToast: (name: string) => `USB: ${name}`,
     usbRemovedToast: 'USB disconnected',
     usbSwapDir: 'Swap PC ⇄ Tablet',
@@ -299,6 +311,7 @@ export default function App() {
     }
   });
   const [usbTethering, setUsbTethering] = useState(false);
+  const [usbAdbStatus, setUsbAdbStatus] = useState<string>('disconnected');
   const [usbDeviceName, setUsbDeviceName] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
     const params = new URLSearchParams(window.location.search);
@@ -1136,6 +1149,11 @@ export default function App() {
       const connected = Boolean(latestSignal.connected);
       setUsbConnected(connected);
       setUsbDeviceName(connected ? latestSignal.deviceName || 'USB Device' : '');
+      if (typeof latestSignal.status === 'string' && latestSignal.status) {
+        setUsbAdbStatus(latestSignal.status);
+      } else {
+        setUsbAdbStatus(connected ? 'ready' : 'disconnected');
+      }
       if (!connected) {
         lastAutoUsbPinRef.current = '';
         if (directCastTargetRef.current?.base.includes('127.0.0.1:3001')) {
@@ -1925,17 +1943,44 @@ export default function App() {
     }
   };
 
-  // Load PC monitors when USB/PC settings panel opens inside AirCast-PC.exe
+  // Load PC monitors and live USB ADB status when USB/PC settings panel opens inside AirCast-PC.exe
   useEffect(() => {
-    if (!showUsbPanel || !window.AirCastDesktop?.getDisplays) return;
-    window.AirCastDesktop.getDisplays()
-      .then((list) => {
-        if (Array.isArray(list)) {
-          setPcDisplays(list);
-          if (!selectedDisplayId && list[0]?.id) setSelectedDisplayId(list[0].id);
-        }
-      })
-      .catch(() => {});
+    if (!showUsbPanel) return;
+    if (window.AirCastDesktop?.getDisplays) {
+      window.AirCastDesktop.getDisplays()
+        .then((list) => {
+          if (Array.isArray(list)) {
+            setPcDisplays(list);
+            if (!selectedDisplayId && list[0]?.id) setSelectedDisplayId(list[0].id);
+          }
+        })
+        .catch(() => {});
+    }
+    if (!window.AirCastDesktop?.getUsbAdbState) return;
+    let cancelled = false;
+    const syncAdbState = () => {
+      window.AirCastDesktop?.getUsbAdbState?.()
+        .then((st) => {
+          if (cancelled || !st) return;
+          if (typeof st.status === 'string' && st.status) {
+            setUsbAdbStatus(st.status);
+          }
+          if (st.connected) {
+            setUsbConnected(true);
+            if (st.deviceName) setUsbDeviceName(st.deviceName);
+          } else {
+            setUsbConnected(false);
+            if (st.deviceName) setUsbDeviceName(st.deviceName);
+          }
+        })
+        .catch(() => {});
+    };
+    syncAdbState();
+    const timer = window.setInterval(syncAdbState, 1200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [showUsbPanel, selectedDisplayId]);
 
   // Silent zero-click instant ADB USB-A ↔ USB-C auto-connect on Windows PC
@@ -2255,11 +2300,32 @@ export default function App() {
     }
   }, [applySessionPrimary, castState, deviceName, isAndroidApp, isDesktopApp, nativeCasting, pcFpsMode, selfPin, stopPcmAudio]);
 
+  const getUsbStatusText = (statusCode: string) => {
+    switch (statusCode) {
+      case 'adb_missing':
+        return t.usbStatusAdbMissing;
+      case 'starting':
+        return t.usbStatusStarting;
+      case 'unauthorized':
+        return t.usbStatusUnauthorized;
+      case 'offline':
+        return t.usbStatusOffline;
+      case 'debugging_off':
+        return t.usbStatusDebuggingOff;
+      case 'app_starting':
+        return t.usbStatusAppStarting;
+      default:
+        return t.usbNotConnected;
+    }
+  };
+
   const handleDetectOrConnectUsb = async () => {
     // 1. Inside Windows AirCast-PC.exe -> fast ADB-only scan & auto-launch
     if (window.AirCastDesktop?.scanUsb) {
       try {
         const status = await window.AirCastDesktop.scanUsb();
+        const code = typeof status?.status === 'string' && status.status ? status.status : 'disconnected';
+        setUsbAdbStatus(code);
         const peers = Array.isArray(status?.peers) ? status.peers : [];
         if (peers.length > 0) {
           setUdpPeers(
@@ -2280,6 +2346,7 @@ export default function App() {
           const usbPeer = peers.find((p) => p.usb) || peers[0];
           if (usbPeer) {
             setUsbConnected(true);
+            setUsbAdbStatus('ready');
             setUsbDeviceName(usbPeer.name.replace(/\s*\(USB\)\s*$/i, ''));
             if (usbPeer.serverUrl) setTargetPhoneIp(usbPeer.serverUrl);
             setShowUsbPanel(false);
@@ -2299,10 +2366,14 @@ export default function App() {
             return;
           }
         }
-        if (status?.adbDevices && status.adbDevices.length > 0) {
+        if (status?.adbDevices && status.adbDevices.length > 0 && code === 'app_starting') {
           setUsbConnected(true);
           setUsbDeviceName(`USB (${status.adbDevices[0]})`);
           window.AirCastDesktop?.launchUsbTablet?.().catch(() => {});
+        }
+        if (code !== 'disconnected') {
+          showToast(getUsbStatusText(code), code === 'starting' || code === 'app_starting' ? 'info' : 'warning');
+          return;
         }
       } catch {
         // fall through to message
@@ -3236,16 +3307,32 @@ export default function App() {
               </button>
             </div>
 
-            <div className={`ac-usb-status ${usbConnected ? 'ac-usb-status-on' : ''}`}>
-              <span className={`ac-usb-dot ${usbConnected ? 'ac-usb-dot-on' : ''}`} />
-              <span>
-                {usbTethering
-                  ? t.usbTetherActive
-                  : usbConnected
-                  ? t.usbConnected(usbDeviceName || 'USB Device')
-                  : t.usbNotConnected}
-              </span>
-            </div>
+            {(() => {
+              const isWarn =
+                !usbConnected &&
+                !usbTethering &&
+                ['adb_missing', 'unauthorized', 'offline', 'debugging_off'].includes(usbAdbStatus);
+              return (
+                <div
+                  className={`ac-usb-status ${
+                    usbConnected ? 'ac-usb-status-on' : isWarn ? 'ac-usb-status-warn' : ''
+                  }`}
+                >
+                  <span
+                    className={`ac-usb-dot ${
+                      usbConnected ? 'ac-usb-dot-on' : isWarn ? 'ac-usb-dot-warn' : ''
+                    }`}
+                  />
+                  <span>
+                    {usbTethering
+                      ? t.usbTetherActive
+                      : usbConnected
+                      ? t.usbConnected(usbDeviceName || 'USB Device')
+                      : getUsbStatusText(usbAdbStatus)}
+                  </span>
+                </div>
+              );
+            })()}
 
             <div className="ac-usb-steps">
               <div className="ac-usb-step-gap">{t.usbStep1}</div>

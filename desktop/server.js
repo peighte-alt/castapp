@@ -127,40 +127,102 @@ function findAdbBinary() {
   const candidates = process.platform === 'win32'
     ? [
         resDir ? path.join(resDir, 'platform-tools', 'adb.exe') : '',
+        path.join(__dirname, 'platform-tools', 'adb.exe'),
+        path.join(__dirname, 'adb.exe'),
         path.join(exeDir, 'platform-tools', 'adb.exe'),
         path.join(exeDir, 'adb.exe'),
         path.join(cwd, 'platform-tools', 'adb.exe'),
         path.join(cwd, 'adb.exe'),
         localAppData ? path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe') : '',
-        'adb.exe',
-        'adb',
       ]
     : [
         resDir ? path.join(resDir, 'platform-tools', 'adb') : '',
+        path.join(__dirname, 'platform-tools', 'adb'),
+        path.join(__dirname, 'adb'),
         path.join(exeDir, 'platform-tools', 'adb'),
         path.join(exeDir, 'adb'),
         path.join(cwd, 'adb'),
         path.join(os.homedir(), 'Android', 'Sdk', 'platform-tools', 'adb'),
-        'adb',
       ];
   for (const c of candidates) {
     if (!c) continue;
-    if (c === 'adb' || c === 'adb.exe') return c;
     try {
       if (fs.existsSync(c)) return c;
     } catch {}
   }
-  return 'adb';
+  return process.platform === 'win32' ? 'adb.exe' : 'adb';
 }
 
-function execFileAsync(bin, args, timeout = 2200) {
+function parseAdbDevices(stdout) {
+  const ready = [];
+  const unauthorized = [];
+  const offline = [];
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('List of devices') || trimmed.startsWith('*')) continue;
+    const m = trimmed.match(/^([^\s]+)\s+(device|unauthorized|offline|recovery|sideload|authorizing|no\s+permissions)(?:\s+(.*))?$/i);
+    if (!m || !m[1] || !SAFE_ADB_SERIAL_RE.test(m[1])) continue;
+    const stateRaw = m[2].toLowerCase().replace(/\s+/g, '_');
+    const extra = m[3] || '';
+    const modelMatch = extra.match(/model:([^\s]+)/i);
+    const cleanModel = modelMatch ? modelMatch[1].replace(/_/g, ' ') : '';
+    const entry = { serial: m[1], state: stateRaw, model: cleanModel };
+    if (stateRaw === 'device') {
+      ready.push(entry);
+    } else if (stateRaw === 'unauthorized' || stateRaw === 'authorizing') {
+      unauthorized.push(entry);
+    } else {
+      offline.push(entry);
+    }
+  }
+  return { ready, unauthorized, offline };
+}
+
+function detectWindowsAndroidUsb() {
+  if (process.platform !== 'win32') return Promise.resolve(false);
+  const psCmd =
+    "$p = Get-PnpDevice -PresentOnly -Status OK -ErrorAction SilentlyContinue | " +
+    "Where-Object { $_.Class -in @('AndroidUsbDeviceClass','WPD','Net','USBDevice') -and " +
+    "$_.FriendlyName -match 'Android|ADB|Composite|MTP|RNDIS|Samsung|Galaxy|Huawei|Honor|Xiaomi|Redmi|POCO|Lenovo|OPPO|Vivo|OnePlus|Realme|Pixel|Tablet|Phone' -and " +
+    "$_.FriendlyName -notmatch 'Root Hub|Host Controller|Bluetooth|Wi-Fi|Ethernet|Wireless|Camera|Audio|Mouse|Keyboard' }; " +
+    "if ($p) { 'FOUND' }";
   return new Promise((resolve) => {
     try {
-      execFile(bin, args, { timeout, windowsHide: true }, (err, stdout) => {
-        resolve({ ok: !err, stdout: String(stdout || '') });
-      });
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+        { timeout: 3500, windowsHide: true },
+        (err, stdout) => {
+          resolve(!err && String(stdout || '').includes('FOUND'));
+        }
+      );
     } catch {
-      resolve({ ok: false, stdout: '' });
+      resolve(false);
+    }
+  });
+}
+
+function execFileAsync(bin, args, timeout = 3000) {
+  return new Promise((resolve) => {
+    try {
+      const cwd = bin && path.isAbsolute(bin) ? path.dirname(bin) : undefined;
+      execFile(bin, args, { timeout, windowsHide: true, cwd }, (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          code: err && err.code ? String(err.code) : '',
+          killed: Boolean(err && err.killed),
+        });
+      });
+    } catch (e) {
+      resolve({
+        ok: false,
+        stdout: '',
+        stderr: String((e && e.message) || ''),
+        code: e && e.code ? String(e.code) : '',
+        killed: false,
+      });
     }
   });
 }
@@ -329,6 +391,12 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
   let lastLaunchAttemptAt = 0;
   let usbScanBusy = false;
   let activeUsbPin = '';
+  let adbServerReady = false;
+  let lastStartServerAt = 0;
+  let adbStatus = 'disconnected';
+  let cableDetected = false;
+  let lastCableProbeAt = 0;
+  let lastStateSignature = '';
   const adbInput = createAdbInput(findAdbBinary);
 
   function updateDiscoveryInfo(info) {
@@ -398,7 +466,27 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
       deviceName: lastAdbModel,
       pin: activeUsbPin,
       serverUrl: lastAdbSerial ? 'http://127.0.0.1:3001' : '',
+      status: adbStatus,
+      cableDetected,
     };
+  }
+
+  function emitUsbAdbState(force = false) {
+    const state = getUsbAdbState();
+    const sig = `${state.connected}|${state.status}|${state.serial}|${state.pin}|${state.deviceName}|${state.cableDetected}`;
+    if (!force && sig === lastStateSignature) return;
+    lastStateSignature = sig;
+    broadcastAll({
+      type: 'usb:adb-state',
+      connected: state.connected,
+      serial: state.serial,
+      deviceName: state.deviceName,
+      pin: state.pin,
+      serverUrl: state.serverUrl,
+      status: state.status,
+      cableDetected: state.cableDetected,
+      transport: state.connected ? 'usb-adb' : undefined,
+    });
   }
 
   async function launchTabletApp(forceSerial = '') {
@@ -484,43 +572,73 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
     usbScanBusy = true;
     try {
       const adbBin = findAdbBinary();
-      const devRes = await execFileAsync(adbBin, ['devices', '-l'], 1200);
-      lastAdbFound = devRes.ok;
 
-      const found = [];
-      if (devRes.ok) {
-        for (const line of devRes.stdout.split(/\r?\n/)) {
-          const trimmed = line.trim();
-          const m = trimmed.match(/^([^\s]+)\s+device(?:\s+(.*))?$/);
-          if (m && m[1] && SAFE_ADB_SERIAL_RE.test(m[1])) {
-            const extra = m[2] || '';
-            const modelMatch = extra.match(/model:([^\s]+)/i);
-            const cleanModel = modelMatch ? modelMatch[1].replace(/_/g, ' ') : '';
-            found.push({ serial: m[1], model: cleanModel });
+      // Start the ADB daemon cleanly once on Windows (first start can take 2.5–6s)
+      if (!adbServerReady) {
+        const now = Date.now();
+        if (now - lastStartServerAt > 8000) {
+          lastStartServerAt = now;
+          adbStatus = 'starting';
+          emitUsbAdbState();
+          const startRes = await execFileAsync(adbBin, ['start-server'], 8000);
+          if (startRes.code === 'ENOENT') {
+            lastAdbFound = false;
+            adbServerReady = false;
+            adbStatus = 'adb_missing';
+            cableDetected = false;
+            lastAdbDevices = [];
+            lastAdbSerial = '';
+            lastAdbModel = '';
+            lastTunnelSerial = '';
+            activeUsbPin = '';
+            usbPeers.clear();
+            adbInput.setDevice('');
+            emitUsbAdbState();
+            return {
+              ...getUsbAdbState(),
+              gateways: lastGateways,
+              peers: getPeersList(),
+            };
           }
+          if (startRes.killed) {
+            adbStatus = 'starting';
+            emitUsbAdbState();
+            return {
+              ...getUsbAdbState(),
+              gateways: lastGateways,
+              peers: getPeersList(),
+            };
+          }
+          lastAdbFound = startRes.ok;
+          adbServerReady = startRes.ok;
         }
       }
 
-      lastAdbDevices = found.map((d) => d.serial);
-      const primary = found[0] || null;
-
-      if (!primary) {
-        const hadConnected = Boolean(lastAdbSerial) || usbPeers.size > 0;
+      const devTimeout = process.platform === 'win32' ? 3500 : 2500;
+      const devRes = await execFileAsync(adbBin, ['devices', '-l'], devTimeout);
+      if (devRes.code === 'ENOENT') {
+        lastAdbFound = false;
+        adbServerReady = false;
+        adbStatus = 'adb_missing';
+        cableDetected = false;
+        lastAdbDevices = [];
         lastAdbSerial = '';
         lastAdbModel = '';
         lastTunnelSerial = '';
         activeUsbPin = '';
         usbPeers.clear();
         adbInput.setDevice('');
-        if (hadConnected) {
-          broadcastAll({
-            type: 'usb:adb-state',
-            connected: false,
-            serial: '',
-            deviceName: '',
-            pin: '',
-          });
-        }
+        emitUsbAdbState();
+        return {
+          ...getUsbAdbState(),
+          gateways: lastGateways,
+          peers: getPeersList(),
+        };
+      }
+      if (devRes.killed) {
+        adbServerReady = false;
+        adbStatus = 'starting';
+        emitUsbAdbState();
         return {
           ...getUsbAdbState(),
           gateways: lastGateways,
@@ -528,42 +646,104 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         };
       }
 
-      const prevSerial = lastAdbSerial;
+      lastAdbFound = devRes.ok;
+      adbServerReady = devRes.ok;
+      const parsed = devRes.ok
+        ? parseAdbDevices(devRes.stdout)
+        : { ready: [], unauthorized: [], offline: [] };
+
+      const allSerials = [
+        ...parsed.ready.map((d) => d.serial),
+        ...parsed.unauthorized.map((d) => d.serial),
+        ...parsed.offline.map((d) => d.serial),
+      ];
+      lastAdbDevices = allSerials;
+
+      const primary = parsed.ready[0] || null;
+
+      if (!primary) {
+        lastAdbSerial = '';
+        lastTunnelSerial = '';
+        activeUsbPin = '';
+        usbPeers.clear();
+        adbInput.setDevice('');
+
+        if (parsed.unauthorized.length > 0) {
+          const u = parsed.unauthorized[0];
+          lastAdbModel = u.model || 'Android Device';
+          cableDetected = true;
+          adbStatus = 'unauthorized';
+          emitUsbAdbState();
+          return {
+            ...getUsbAdbState(),
+            gateways: lastGateways,
+            peers: getPeersList(),
+          };
+        }
+
+        if (parsed.offline.length > 0) {
+          const o = parsed.offline[0];
+          lastAdbModel = o.model || 'Android Device';
+          cableDetected = true;
+          adbStatus = 'offline';
+          emitUsbAdbState();
+          return {
+            ...getUsbAdbState(),
+            gateways: lastGateways,
+            peers: getPeersList(),
+          };
+        }
+
+        lastAdbModel = '';
+        const now = Date.now();
+        if (process.platform === 'win32' && now - lastCableProbeAt > 5000) {
+          lastCableProbeAt = now;
+          cableDetected = await detectWindowsAndroidUsb();
+        }
+        adbStatus = cableDetected ? 'debugging_off' : 'disconnected';
+        emitUsbAdbState();
+        return {
+          ...getUsbAdbState(),
+          gateways: lastGateways,
+          peers: getPeersList(),
+        };
+      }
+
       const serial = primary.serial;
       lastAdbSerial = serial;
+      cableDetected = true;
       if (primary.model) lastAdbModel = primary.model;
       adbInput.setDevice(serial);
 
       // Establish dual localhost tunnels in parallel when newly attached or missing
       if (lastTunnelSerial !== serial) {
         await Promise.all([
-          execFileAsync(adbBin, ['-s', serial, 'forward', 'tcp:3001', 'tcp:3000'], 1200),
+          execFileAsync(adbBin, ['-s', serial, 'forward', 'tcp:3001', 'tcp:3000'], 2500),
           execFileAsync(
             adbBin,
             ['-s', serial, 'reverse', `tcp:${activePort}`, `tcp:${activePort}`],
-            1200
+            2500
           ),
         ]);
         lastTunnelSerial = serial;
       }
 
       // Probe tablet's embedded server strictly over ADB loopback (zero internet / zero tethering!)
-      let data = await httpGetJson('http://127.0.0.1:3001/api/rooms', 450);
+      let data = await httpGetJson('http://127.0.0.1:3001/api/rooms', 600);
       if (!data || !Array.isArray(data.rooms) || !data.rooms.length) {
         const now = Date.now();
         if (now - lastLaunchAttemptAt > 6000) {
           lastLaunchAttemptAt = now;
           await launchTabletApp(serial);
-          await new Promise((r) => setTimeout(r, 450));
-          data = await httpGetJson('http://127.0.0.1:3001/api/rooms', 550);
+          await new Promise((r) => setTimeout(r, 550));
+          data = await httpGetJson('http://127.0.0.1:3001/api/rooms', 650);
         } else {
-          // Re-ensure tunnels in case tablet restarted adb daemon or port briefly dropped
           await Promise.all([
-            execFileAsync(adbBin, ['-s', serial, 'forward', 'tcp:3001', 'tcp:3000'], 1000),
+            execFileAsync(adbBin, ['-s', serial, 'forward', 'tcp:3001', 'tcp:3000'], 2000),
             execFileAsync(
               adbBin,
               ['-s', serial, 'reverse', `tcp:${activePort}`, `tcp:${activePort}`],
-              1000
+              2000
             ),
           ]);
         }
@@ -576,9 +756,9 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
           const cleanName =
             String(room.name || lastAdbModel || 'Tablet').trim().slice(0, 40) || 'Tablet';
           const key = `usb-adb-${serial}`;
-          const wasMissing = !usbPeers.has(key);
           activeUsbPin = pin;
           lastAdbModel = cleanName.replace(/\s*\(USB\)\s*$/i, '');
+          adbStatus = 'ready';
           usbPeers.clear();
           usbPeers.set(key, {
             id: key,
@@ -592,28 +772,11 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
             transport: 'usb-adb',
             serial,
           });
-          if (wasMissing || prevSerial !== serial) {
-            broadcastAll({
-              type: 'usb:adb-state',
-              connected: true,
-              serial,
-              deviceName: lastAdbModel,
-              pin,
-              serverUrl: 'http://127.0.0.1:3001',
-              transport: 'usb-adb',
-            });
-          }
+          emitUsbAdbState();
         }
-      } else if (prevSerial !== serial) {
-        broadcastAll({
-          type: 'usb:adb-state',
-          connected: true,
-          serial,
-          deviceName: lastAdbModel || 'Android Device',
-          pin: '',
-          serverUrl: 'http://127.0.0.1:3001',
-          transport: 'usb-adb',
-        });
+      } else {
+        adbStatus = 'app_starting';
+        emitUsbAdbState();
       }
     } catch {
       // ignore transient ADB error
@@ -1370,4 +1533,4 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
   };
 }
 
-module.exports = { createAirCastServer };
+module.exports = { createAirCastServer, parseAdbDevices };

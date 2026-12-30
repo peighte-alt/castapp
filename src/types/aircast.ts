@@ -120,6 +120,8 @@ declare global {
         connected: boolean;
         adbFound?: boolean;
         adbDevices?: string[];
+        status?: 'ready' | 'unauthorized' | 'offline' | 'starting' | 'adb_missing' | 'app_starting' | 'debugging_off' | 'disconnected';
+        cableDetected?: boolean;
         gateways?: string[];
         peers?: Array<{
           id: string;
@@ -142,6 +144,8 @@ declare global {
         deviceName?: string;
         pin?: string;
         serverUrl?: string;
+        status?: 'ready' | 'unauthorized' | 'offline' | 'starting' | 'adb_missing' | 'app_starting' | 'debugging_off' | 'disconnected';
+        cableDetected?: boolean;
       }>;
       swapUsbDirection?: (targetDir: 'pc-to-tablet' | 'tablet-to-pc' | 'toggle') => Promise<{
         ok: boolean;

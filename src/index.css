@@ -397,6 +397,16 @@ body,
   background-color: #34D399;
 }
 
+.ac-usb-status-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background-color: rgba(245, 158, 11, 0.12);
+  color: #FDE68A;
+}
+
+.ac-usb-dot-warn {
+  background-color: #F59E0B;
+}
+
 .ac-usb-steps {
   margin: 0 0 14px 0;
   padding: 12px 14px;

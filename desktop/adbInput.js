@@ -1,6 +1,11 @@
 const { spawn, execFile } = require('node:child_process');
+const path = require('node:path');
 
 const SAFE_SERIAL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function getAdbCwd(bin) {
+  return bin && path.isAbsolute(bin) ? path.dirname(bin) : undefined;
+}
 
 function clamp01(val) {
   const n = Number(val);
@@ -71,10 +76,11 @@ function createAdbInput(getAdbBin) {
     const target = isValidSerial(serial) ? serial : activeSerial;
     if (!target) return;
     try {
+      const adbBin = resolveAdb();
       execFile(
-        resolveAdb(),
+        adbBin,
         ['-s', target, 'shell', 'wm', 'size'],
-        { timeout: 1800, windowsHide: true },
+        { timeout: 2500, windowsHide: true, cwd: getAdbCwd(adbBin) },
         (err, stdout) => {
           if (err || !stdout) return;
           const text = String(stdout);
@@ -98,8 +104,10 @@ function createAdbInput(getAdbBin) {
     if (!activeSerial || !isValidSerial(activeSerial)) return null;
     if (proc && !proc.killed && proc.stdin && proc.stdin.writable) return proc;
     try {
-      proc = spawn(resolveAdb(), ['-s', activeSerial, 'shell'], {
+      const adbBin = resolveAdb();
+      proc = spawn(adbBin, ['-s', activeSerial, 'shell'], {
         windowsHide: true,
+        cwd: getAdbCwd(adbBin),
         stdio: ['pipe', 'ignore', 'ignore'],
       });
       proc.on('exit', () => {

@@ -143,21 +143,25 @@ jobs:
       - name: Bundle official Android ADB platform-tools
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $dest = "desktop/platform-tools"
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          try {
-            $zipPath = "$env:TEMP\platform-tools-windows.zip"
-            Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath -UseBasicParsing
-            $extractDir = "$env:TEMP\pt-extract"
-            if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
-            Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-            Copy-Item "$extractDir\platform-tools\adb.exe" -Destination $dest -Force
-            Copy-Item "$extractDir\platform-tools\AdbWinApi.dll" -Destination $dest -Force
-            Copy-Item "$extractDir\platform-tools\AdbWinUsbApi.dll" -Destination $dest -Force
-            Get-ChildItem $dest
-          } catch {
-            Write-Warning "Could not bundle adb.exe: $_"
+          $zipPath = "$env:TEMP\platform-tools-windows.zip"
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath -UseBasicParsing
+          $extractDir = "$env:TEMP\pt-extract"
+          if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          Copy-Item "$extractDir\platform-tools\adb.exe" -Destination $dest -Force
+          Copy-Item "$extractDir\platform-tools\AdbWinApi.dll" -Destination $dest -Force
+          Copy-Item "$extractDir\platform-tools\AdbWinUsbApi.dll" -Destination $dest -Force
+          foreach ($f in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
+            $p = Join-Path $dest $f
+            if (-not (Test-Path $p) -or (Get-Item $p).Length -lt 50KB) {
+              throw "Bundled platform-tools file missing or too small: $p"
+            }
           }
+          & (Join-Path $dest "adb.exe") version
+          Get-ChildItem $dest
 
       - name: Build Windows installer AirCast-PC-v${{ needs.resolve-version.outputs.version }}.exe
         working-directory: desktop

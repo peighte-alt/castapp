@@ -29,6 +29,8 @@ export interface SignalMessage {
   connected?: boolean;
   deviceName?: string;
   serverUrl?: string;
+  status?: string;
+  cableDetected?: boolean;
 }
 
 export function useSignalingSocket(onMessage: (msg: SignalMessage) => void) {
