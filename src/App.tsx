@@ -1149,6 +1149,9 @@ export default function App() {
       const connected = Boolean(latestSignal.connected);
       setUsbConnected(connected);
       setUsbDeviceName(connected ? latestSignal.deviceName || 'USB Device' : '');
+      if (connected && latestSignal.serverUrl) {
+        setTargetPhoneIp(latestSignal.serverUrl);
+      }
       if (typeof latestSignal.status === 'string' && latestSignal.status) {
         setUsbAdbStatus(latestSignal.status);
       } else {
@@ -1683,7 +1686,7 @@ export default function App() {
           const data = (await res.json()) as {
             rooms?: Array<{ pin?: string; name?: string }>;
           };
-          const room = data.rooms?.find((r) => r.pin && r.pin !== selfPin) || data.rooms?.[0];
+          const room = data.rooms?.find((r) => r.pin && r.pin !== selfPin);
           if (room?.pin) pin = room.pin;
         }
       } catch {
@@ -1968,6 +1971,7 @@ export default function App() {
           if (st.connected) {
             setUsbConnected(true);
             if (st.deviceName) setUsbDeviceName(st.deviceName);
+            if (st.serverUrl) setTargetPhoneIp(st.serverUrl);
           } else {
             setUsbConnected(false);
             if (st.deviceName) setUsbDeviceName(st.deviceName);
@@ -2067,6 +2071,9 @@ export default function App() {
         : peer.serverUrl || (peer.ip ? `http://${peer.ip}:${peer.port || 3000}` : window.location.origin);
 
     const isUsbTarget = Boolean(peer.usb) || peerBase.includes('127.0.0.1:3001');
+    if (isUsbTarget && peerBase) {
+      setTargetPhoneIp(peerBase);
+    }
 
     // Inside Android APK -> real native MediaProjection HD video + internal audio directly to peer's LAN server!
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
@@ -2191,27 +2198,36 @@ export default function App() {
 
     const candidates: string[] = [];
     const typed = normalizeBase(targetPhoneIp);
-    if (typed) candidates.push(typed);
-    if (
-      window.location.origin.startsWith('http') &&
-      !window.location.hostname.includes('.run.app')
-    ) {
-      candidates.push(window.location.origin);
+    // When running inside AirCast-PC.exe, always try direct offline USB-ADB tunnel FIRST
+    // so stale Wi-Fi IPs never block USB mirroring when Wi-Fi is turned off.
+    if (isDesktopApp) {
+      candidates.push('http://127.0.0.1:3001');
     }
-    candidates.push('http://127.0.0.1:3001');
+    if (typed && (!isDesktopApp || !typed.includes(`127.0.0.1:${window.location.port || '3000'}`))) {
+      candidates.push(typed);
+    }
+    if (!isDesktopApp) {
+      if (
+        window.location.origin.startsWith('http') &&
+        !window.location.hostname.includes('.run.app')
+      ) {
+        candidates.push(window.location.origin);
+      }
+      candidates.push('http://127.0.0.1:3001');
+    }
 
     let target: { base: string; pin: string; name: string } | null = null;
     for (const base of Array.from(new Set(candidates))) {
       try {
         const ctrl = new AbortController();
-        const timer = window.setTimeout(() => ctrl.abort(), 1400);
+        const timer = window.setTimeout(() => ctrl.abort(), base.includes('127.0.0.1:3001') ? 1000 : 1200);
         const res = await fetch(`${base}/api/rooms`, { signal: ctrl.signal, cache: 'no-store' });
         window.clearTimeout(timer);
         if (!res.ok) continue;
         const data = (await res.json()) as {
           rooms?: Array<{ pin?: string; name?: string }>;
         };
-        const room = data.rooms?.find((r) => r.pin && r.pin !== selfPin) || data.rooms?.[0];
+        const room = data.rooms?.find((r) => r.pin && r.pin !== selfPin);
         if (room?.pin) {
           target = { base, pin: room.pin, name: room.name || 'Device' };
           break;
@@ -3341,6 +3357,9 @@ export default function App() {
                 const bridgeIp = window.AndroidTVBridge?.getLocalIpAddress?.() || '';
                 const bridgePort = window.AndroidTVBridge?.getLocalServerPort?.() || networkInfo?.port || 3000;
                 const urls: string[] = [];
+                if (usbConnected && isDesktopApp) {
+                  urls.push('http://127.0.0.1:3001');
+                }
                 if (networkInfo?.ips && networkInfo.ips.length > 0 && !window.location.hostname.includes('.run.app')) {
                   for (const ip of networkInfo.ips) {
                     const u = `http://${ip}:${bridgePort}`;
@@ -3357,7 +3376,7 @@ export default function App() {
                 if (urls.length === 0) return null;
                 return (
                   <div className="tabular-nums">
-                    <strong>IP:</strong> {urls.join('  •  ')}
+                    <strong>{usbConnected && isDesktopApp ? 'USB:' : 'IP:'}</strong> {urls.join('  •  ')}
                   </div>
                 );
               })()}

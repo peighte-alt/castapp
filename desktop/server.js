@@ -11,7 +11,7 @@ const { createAdbInput } = require('./adbInput');
 const DISCOVERY_PORT = 45678;
 const BEACON_INTERVAL_MS = 2000;
 const PEER_TIMEOUT_MS = 10000;
-const USB_PEER_TIMEOUT_MS = 4500;
+const USB_PEER_TIMEOUT_MS = 9000;
 const ADB_POLL_INTERVAL_MS = 800;
 const ANDROID_COMPONENT = 'com.aircast.tv.offline/.MainActivity';
 const SAFE_ADB_SERIAL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -1504,10 +1504,13 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
     try {
       const u = new URL(String(targetBase || ''));
       const host = u.hostname;
-      if (host === '127.0.0.1' || host === 'localhost') {
+      if (host === '127.0.0.1' || host === 'localhost' || (lastAdbSerial && u.port === '3001')) {
         return `http://127.0.0.1:${activePort}/api/input`;
       }
       const ips = getLocalAddresses();
+      if (ips.length === 0) {
+        return `http://127.0.0.1:${activePort}/api/input`;
+      }
       const parts = host.split('.');
       if (parts.length === 4) {
         const prefix = `${parts[0]}.${parts[1]}.${parts[2]}.`;
