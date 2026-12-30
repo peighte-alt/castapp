@@ -992,7 +992,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         return;
       }
       try {
-        const buf = await readBody(req, 4 * 1024 * 1024);
+        const buf = await readBody(req, 8 * 1024 * 1024);
         if (!buf.length) {
           sendJson(res, 400, { error: 'Empty frame' });
           return;

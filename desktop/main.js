@@ -1,4 +1,4 @@
-const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, screen, session, shell } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, screen, session, shell, Tray } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -34,10 +34,127 @@ app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
+let tray = null;
+let isQuitting = false;
 let localServer = null;
 let winInput = null;
 let selectedSourceId = '';
 let selectedDisplayBounds = null;
+const START_HIDDEN = process.argv.includes('--hidden');
+
+function getPrefsPath() {
+  return path.join(app.getPath('userData'), 'aircast-prefs.json');
+}
+
+function readPrefs() {
+  try {
+    return JSON.parse(fs.readFileSync(getPrefsPath(), 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+
+function writePrefs(prefs) {
+  try {
+    fs.writeFileSync(getPrefsPath(), JSON.stringify(prefs, null, 2), 'utf8');
+  } catch {}
+}
+
+function isAutoStartEnabled() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const prefs = readPrefs();
+    if (typeof prefs.autoStart === 'boolean') return prefs.autoStart;
+    return Boolean(app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin);
+  } catch {
+    return true;
+  }
+}
+
+function applyAutoStart(enabled) {
+  if (process.platform !== 'win32') return false;
+  const targetExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(enabled),
+      path: targetExe,
+      args: ['--hidden'],
+    });
+    const prefs = readPrefs();
+    prefs.autoStart = Boolean(enabled);
+    writePrefs(prefs);
+    return true;
+  } catch (err) {
+    logError('applyAutoStart', err);
+    return false;
+  }
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (localServer) createWindow(localServer.getPort(), false);
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const autoStart = isAutoStartEnabled();
+  const menu = Menu.buildFromTemplate([
+    { label: 'AirCast PC (USB Ready)', enabled: false },
+    { type: 'separator' },
+    { label: 'Open AirCast PC', click: () => showMainWindow() },
+    {
+      label: 'Swap PC ⇄ Tablet',
+      click: () => {
+        if (localServer && localServer.swapUsbDirection) {
+          localServer.swapUsbDirection('toggle').catch(() => {});
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Start with Windows (Tray)',
+      type: 'checkbox',
+      checked: autoStart,
+      enabled: process.platform === 'win32',
+      click: (item) => {
+        applyAutoStart(Boolean(item.checked));
+        rebuildTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit AirCast PC',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    const iconPath = path.join(__dirname, 'icon.png');
+    let icon = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
+    if (!icon.isEmpty() && process.platform === 'win32') {
+      icon = icon.resize({ width: 16, height: 16 });
+    }
+    tray = new Tray(icon);
+    tray.setToolTip('AirCast PC — USB Ready');
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+    rebuildTrayMenu();
+  } catch (err) {
+    logError('createTray', err);
+  }
+}
 
 const LOCAL_LAN_USB_URL_RE =
   /^http:\/\/(127\.0\.0\.1:3001|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?\//i;
@@ -64,14 +181,14 @@ function getDisplayListWithBounds() {
     .catch(() => []);
 }
 
-function createWindow(port) {
+function createWindow(port, showImmediately = true) {
   const iconPath = path.join(__dirname, 'icon.png');
   const winOpts = {
     width: 1080,
     height: 740,
     minWidth: 420,
     minHeight: 520,
-    show: true,
+    show: showImmediately,
     backgroundColor: '#090C12',
     title: 'AirCast TV Offline',
     autoHideMenuBar: true,
@@ -111,6 +228,12 @@ function createWindow(port) {
   });
 
   mainWindow.loadURL(targetUrl).catch((err) => showFatalError('AirCast PC Load Error', err));
+  mainWindow.on('close', (evt) => {
+    if (!isQuitting && tray) {
+      evt.preventDefault();
+      mainWindow.hide();
+    }
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -121,10 +244,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 
   app.whenReady().then(async () => {
@@ -333,11 +453,20 @@ if (!gotLock) {
         }
       });
 
-      createWindow(port);
+      if (process.platform === 'win32' && (process.env.PORTABLE_EXECUTABLE_FILE || app.isPackaged)) {
+        const prefs = readPrefs();
+        if (typeof prefs.autoStart !== 'boolean') {
+          applyAutoStart(true);
+        }
+      }
+      createTray();
+      createWindow(port, !START_HIDDEN);
 
       app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0 && localServer) {
-          createWindow(localServer.getPort());
+          createWindow(localServer.getPort(), true);
+        } else {
+          showMainWindow();
         }
       });
     } catch (err) {
@@ -347,6 +476,11 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    isQuitting = true;
+    if (tray) {
+      try { tray.destroy(); } catch {}
+      tray = null;
+    }
     if (winInput) {
       winInput.stop();
       winInput = null;
@@ -358,6 +492,7 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
+    if (tray && !isQuitting) return;
     if (process.platform !== 'darwin') {
       app.quit();
     }
