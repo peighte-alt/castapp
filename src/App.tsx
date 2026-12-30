@@ -53,6 +53,7 @@ interface ReceiverSession {
   dlnaMediaKind?: 'video' | 'image' | 'audio';
   audioUrl?: string;
   controlUrl?: string;
+  transport?: string;
 }
 
 const COPY = {
@@ -95,19 +96,20 @@ const COPY = {
     fullscreenOn: 'ពេញអេក្រង់',
     fullscreenOff: 'បង្ហាញរបាប្រព័ន្ធ',
     fullscreenUnsupported: 'ឧបករណ៍នេះកំពុងបង្ហាញពេញអេក្រង់រួចហើយ',
-    usbBtn: 'USB ដោតប្រើ',
-    usbModalTitle: 'USB ដោតភ្លាម បញ្ចាំងភ្លាម (Offline)',
-    usbConnected: (name: string) => `បានភ្ជាប់ USB: ${name}`,
-    usbTetherActive: 'USB Tethering កំពុងដំណើរការ — ល្បឿនលឿនបំផុត',
-    usbNotConnected: 'មិនទាន់មានខ្សែ USB ភ្ជាប់ទេ — សូមដោតខ្សែ USB',
-    usbCheckBtn: 'ស្វែងរក / ភ្ជាប់ USB ភ្លាម',
-    usbTetherBtn: 'បើក USB Tethering លើឧបករណ៍',
-    usbStep1: 'ដោតខ្សែ USB ពីទូរសព្ទ/Tablet ទៅកុំព្យូទ័រ ហើយបើក "USB Tethering" — ភ្ជាប់ និងបញ្ចាំងភ្លាមដោយមិនប្រើអ៊ីនធឺណិត។',
-    usbStep2: 'ការភ្ជាប់ស្វ័យប្រវត្តិ USB ត្រូវបានបើកជាស្រេច — ដោតភ្លាមទទួលភ្លាម។',
-    usbDirectReady: 'រកឃើញឧបករណ៍ USB រួចរាល់ — កំពុងភ្ជាប់...',
-    usbDirectNotFound: 'សូមដោតខ្សែ USB រួចបើក USB Tethering លើឧបករណ៍',
-    usbDetectedToast: (name: string) => `បានដោត USB: ${name}`,
+    usbBtn: 'USB ADB',
+    usbModalTitle: 'USB-A ↔ USB-C (ADB Offline)',
+    usbConnected: (name: string) => `USB ADB: ${name}`,
+    usbTetherActive: 'USB ADB កំពុងដំណើរការ',
+    usbNotConnected: 'មិនទាន់រកឃើញខ្សែ USB ADB ទេ',
+    usbCheckBtn: 'ស្វែងរក USB ADB',
+    usbTetherBtn: 'ពិនិត្យតំណ USB ADB',
+    usbStep1: 'ដោតខ្សែ USB-A ទៅ USB-C (បើក USB Debugging ម្តងលើ Tablet) ដើម្បីបញ្ចាំងភ្លាមទាំង២ទិសដោយមិនប្រើអ៊ីនធឺណិត។',
+    usbStep2: 'ចុចប៊ូតុង ⇄ លើរបាខាងលើដើម្បីប្តូរទិស (PC ⇄ Tablet) បានគ្រប់ពេល។',
+    usbDirectReady: 'USB ADB រួចរាល់...',
+    usbDirectNotFound: 'សូមដោតខ្សែ USB-A ទៅ USB-C និងបើក USB Debugging លើ Tablet។',
+    usbDetectedToast: (name: string) => `USB: ${name}`,
     usbRemovedToast: 'បានដកខ្សែ USB',
+    usbSwapDir: 'ប្តូរទិស PC ⇄ Tablet',
     iosInstallHint: 'លើ iPhone/iPad៖ ចុច Share → Add to Home Screen',
     alreadyInstalled: 'បានដំឡើងជាកម្មវិធីរួចរាល់',
     castPcToPhone: 'បញ្ចាំងអេក្រង់កុំព្យូទ័រ → ទូរសព្ទ',
@@ -190,19 +192,20 @@ const COPY = {
     fullscreenOn: 'Fullscreen on',
     fullscreenOff: 'System bars shown',
     fullscreenUnsupported: 'Fullscreen already active',
-    usbBtn: 'USB Plug & Play',
-    usbModalTitle: 'USB Plug & Play (Offline)',
-    usbConnected: (name: string) => `USB connected: ${name}`,
-    usbTetherActive: 'USB Tethering active — ultra-low latency',
-    usbNotConnected: 'No USB cable detected — plug in USB cable',
-    usbCheckBtn: 'Detect / Connect USB Now',
-    usbTetherBtn: 'Open USB Tethering Settings',
-    usbStep1: 'Plug a USB cable between phone/tablet and PC and turn ON "USB Tethering" — connects and casts instantly with no internet.',
-    usbStep2: 'USB auto-connect is enabled by default for plug-and-play mirroring.',
-    usbDirectReady: 'USB device ready — connecting...',
-    usbDirectNotFound: 'Plug in USB and enable USB Tethering on the device.',
-    usbDetectedToast: (name: string) => `USB connected: ${name}`,
+    usbBtn: 'USB ADB',
+    usbModalTitle: 'USB-A ↔ USB-C (ADB Offline)',
+    usbConnected: (name: string) => `USB ADB: ${name}`,
+    usbTetherActive: 'USB ADB active',
+    usbNotConnected: 'No USB ADB cable detected',
+    usbCheckBtn: 'Detect USB ADB',
+    usbTetherBtn: 'Check USB ADB Link',
+    usbStep1: 'Plug a USB-A to USB-C cable (with USB Debugging enabled once on the tablet) for instant offline mirroring in both directions.',
+    usbStep2: 'Flip direction anytime (PC ⇄ Tablet) with the ⇄ button on the top bar.',
+    usbDirectReady: 'USB ADB ready...',
+    usbDirectNotFound: 'Plug in USB-A to USB-C with USB Debugging enabled.',
+    usbDetectedToast: (name: string) => `USB: ${name}`,
     usbRemovedToast: 'USB disconnected',
+    usbSwapDir: 'Swap PC ⇄ Tablet',
     iosInstallHint: 'On iPhone/iPad: tap Share → Add to Home Screen',
     alreadyInstalled: 'App is already installed',
     castPcToPhone: 'Cast Computer Screen → Phone',
@@ -373,6 +376,9 @@ export default function App() {
   >([]);
   const [selectedDisplayId, setSelectedDisplayId] = useState<string>('');
   const lastAutoUsbPinRef = useRef<string>('');
+  const usbAdbPcUrlRef = useRef<string>('http://127.0.0.1:3000');
+  const isUsbSessionRef = useRef<boolean>(false);
+  const [receiveTransport, setReceiveTransport] = useState<string>('');
 
   // Receiving state (supports single default session or multi-device split-screen!)
   const [sessions, setSessions] = useState<ReceiverSession[]>([]);
@@ -529,7 +535,7 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Listen for USB plug/unplug events from Android APK bridge & browser WebUSB
+  // Silently listen for USB-ADB plug/unplug, auto-launch, and swap commands
   useEffect(() => {
     const onNativeUsb = (event: Event) => {
       const custom = event as CustomEvent<{
@@ -543,9 +549,80 @@ export default function App() {
       setUsbConnected(connected);
       setUsbTethering(tethering);
       setUsbDeviceName(connected ? name : '');
-      showToast(connected ? t.usbDetectedToast(name) : t.usbRemovedToast, connected ? 'success' : 'info');
     };
     window.addEventListener('aircast:usb-state', onNativeUsb);
+
+    const onUsbAdbAuto = (event: Event) => {
+      const custom = event as CustomEvent<{ auto?: boolean; pcUrl?: string }>;
+      if (custom.detail?.pcUrl) usbAdbPcUrlRef.current = custom.detail.pcUrl;
+      setUsbConnected(true);
+      setUsbDeviceName('PC USB');
+      setShowUsbPanel(false);
+      setShowHelp(false);
+      window.AndroidTVBridge?.setKeepScreenOn?.(true);
+    };
+    window.addEventListener('aircast:usb-adb-auto', onUsbAdbAuto);
+
+    const onUsbCommand = (event: Event) => {
+      const custom = event as CustomEvent<{ cmd?: string; pin?: string; pcUrl?: string }>;
+      const cmd = custom.detail?.cmd || '';
+      const pcUrl = (custom.detail?.pcUrl || usbAdbPcUrlRef.current || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+      if (pcUrl) usbAdbPcUrlRef.current = pcUrl;
+      if (cmd === 'stop-cast') {
+        if (window.AndroidTVBridge?.stopNativeScreenCast) {
+          window.AndroidTVBridge.stopNativeScreenCast();
+        }
+        setNativeCasting(false);
+        setCastState('idle');
+        setTargetName('');
+      } else if (cmd === 'start-cast') {
+        const pin = (custom.detail?.pin || '').trim();
+        if (window.AndroidTVBridge?.startNativeScreenCast) {
+          const preset = pcFpsMode === 'saver' ? 'saver' : 'fast';
+          window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
+          directCastTargetRef.current = { base: pcUrl, pin };
+          const go = (targetPin: string) => {
+            if (!targetPin) return;
+            window.AndroidTVBridge?.startNativeScreenCast?.(pcUrl, targetPin, deviceName, preset);
+            setTargetName('Windows PC');
+            setCastState('connecting');
+          };
+          if (pin) {
+            go(pin);
+          } else {
+            fetch(`${pcUrl}/api/rooms`, { cache: 'no-store' })
+              .then((r) => r.json())
+              .then((d: { rooms?: Array<{ pin?: string }> }) => {
+                const foundPin = d.rooms?.find((x) => x.pin && x.pin !== selfPin)?.pin || d.rooms?.[0]?.pin || '';
+                if (foundPin) {
+                  directCastTargetRef.current = { base: pcUrl, pin: foundPin };
+                  go(foundPin);
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    };
+    window.addEventListener('aircast:usb-command', onUsbCommand);
+
+    // Check cold-launch ADB intent state silently
+    if (window.AndroidTVBridge?.getPendingUsbAutoJson) {
+      try {
+        const parsed = JSON.parse(window.AndroidTVBridge.getPendingUsbAutoJson() || '{}') as {
+          auto?: boolean;
+          pcUrl?: string;
+        };
+        if (parsed.auto) {
+          if (parsed.pcUrl) usbAdbPcUrlRef.current = parsed.pcUrl;
+          setUsbConnected(true);
+          setUsbDeviceName('PC USB');
+          window.AndroidTVBridge?.setKeepScreenOn?.(true);
+        }
+      } catch {
+        // ignore
+      }
+    }
 
     type WebUsbDevice = { productName?: string; manufacturerName?: string };
     type WebUsbApi = {
@@ -560,12 +637,10 @@ export default function App() {
       const label = e.device?.productName || e.device?.manufacturerName || 'USB Device';
       setUsbConnected(true);
       setUsbDeviceName(label);
-      showToast(t.usbDetectedToast(label), 'success');
     };
     const onUsbDisconnect = () => {
       setUsbConnected(false);
       setUsbDeviceName('');
-      showToast(t.usbRemovedToast, 'info');
     };
 
     if (usbApi) {
@@ -585,12 +660,14 @@ export default function App() {
 
     return () => {
       window.removeEventListener('aircast:usb-state', onNativeUsb);
+      window.removeEventListener('aircast:usb-adb-auto', onUsbAdbAuto);
+      window.removeEventListener('aircast:usb-command', onUsbCommand);
       if (usbApi) {
         usbApi.removeEventListener('connect', onUsbConnect);
         usbApi.removeEventListener('disconnect', onUsbDisconnect);
       }
     };
-  }, [showToast, t.usbDetectedToast, t.usbRemovedToast]);
+  }, [deviceName, pcFpsMode, selfPin]);
 
   // Announce this device on WebSocket signaling server
   useEffect(() => {
@@ -656,12 +733,17 @@ export default function App() {
                 serverUrl: p.serverUrl,
                 source: 'udp' as const,
                 usb: Boolean(p.usb),
+                transport: p.transport,
+                serial: p.serial,
               }))
             );
             const usbFound = list.find((p) => p.usb);
             if (usbFound) {
               setUsbConnected(true);
               setUsbDeviceName(usbFound.name.replace(/\s*\(USB\)\s*$/i, ''));
+            } else {
+              setUsbConnected(false);
+              setUsbDeviceName('');
             }
           }
           return;
@@ -751,20 +833,27 @@ export default function App() {
       setAudioStreamUrl('');
       setRemoteControlUrl('');
       setTouchMode(false);
+      setReceiveTransport('');
+      isUsbSessionRef.current = false;
       return;
     }
     setReceiveMode(session.mode);
     setReceiveFrom(session.senderName);
+    const isUsb =
+      session.transport === 'usb-adb' ||
+      Boolean(session.controlUrl && session.controlUrl.startsWith('http://127.0.0.1:'));
+    isUsbSessionRef.current = isUsb;
+    setReceiveTransport(isUsb ? 'usb-adb' : '');
     if (session.mode === 'mjpeg') {
       setMjpegUrl(session.mjpegUrl || '');
       if (session.audioUrl) setAudioStreamUrl(session.audioUrl);
       setRemoteControlUrl(session.controlUrl || '');
-      setTouchMode(Boolean(session.controlUrl) && deviceKind !== 'computer');
+      setTouchMode(Boolean(session.controlUrl));
     } else if (session.mode === 'dlna') {
       setDlnaMediaKind(session.dlnaMediaKind || 'video');
       setDlnaUrl(session.dlnaUrl || '');
     }
-  }, [deviceKind]);
+  }, []);
 
   const stopReceiving = useCallback(() => {
     stopPcmAudio();
@@ -1037,7 +1126,60 @@ export default function App() {
         mjpegUrl: mjpegFull,
         audioUrl: latestSignal.audioUrl || undefined,
         controlUrl: latestSignal.controlUrl || undefined,
+        transport: latestSignal.transport || undefined,
       });
+      return;
+    }
+
+    // Silent USB-ADB attach/detach state sync
+    if (latestSignal.type === 'usb:adb-state') {
+      const connected = Boolean(latestSignal.connected);
+      setUsbConnected(connected);
+      setUsbDeviceName(connected ? latestSignal.deviceName || 'USB Device' : '');
+      if (!connected) {
+        lastAutoUsbPinRef.current = '';
+        if (directCastTargetRef.current?.base.includes('127.0.0.1:3001')) {
+          stopDirectPcCast(false);
+          setCastState('idle');
+          setTargetName('');
+        }
+        if (isUsbSessionRef.current) {
+          stopPcmAudio();
+          setSessions((prev) => {
+            const remaining = prev.filter((s) => s.transport !== 'usb-adb');
+            if (remaining.length === 0) applySessionPrimary(null);
+            else applySessionPrimary(remaining[0]);
+            return remaining;
+          });
+        }
+      }
+      return;
+    }
+
+    // PC receives swap request from tablet -> start PC → Tablet stream silently
+    if (latestSignal.type === 'usb:start-pc-cast' && isDesktopApp) {
+      const serverUrl = latestSignal.serverUrl || 'http://127.0.0.1:3001';
+      const pin = latestSignal.pin || '';
+      const label = latestSignal.deviceName || usbDeviceName || 'Tablet';
+      stopPcmAudio();
+      setSessions([]);
+      applySessionPrimary(null);
+      setShowToolbar(true);
+      void startDirectPcCast(serverUrl, pin, label, true);
+      return;
+    }
+
+    // WebSocket fallback for USB command inside Android WebView
+    if (latestSignal.type === 'usb:command' && latestSignal.action) {
+      window.dispatchEvent(
+        new CustomEvent('aircast:usb-command', {
+          detail: {
+            cmd: latestSignal.action,
+            pin: latestSignal.pin || '',
+            pcUrl: latestSignal.url || usbAdbPcUrlRef.current,
+          },
+        })
+      );
       return;
     }
 
@@ -1473,10 +1615,11 @@ export default function App() {
             src.connect(gainNode);
 
             const now = ctx.currentTime;
-            const isLow = audioBufferModeRef.current === 'low';
-            const prebuffer = isLow ? 0.035 : 0.065;
-            const maxDrift = isLow ? 0.16 : 0.28;
-            const minLead = 0.01;
+            const isUsbAudio = isUsbSessionRef.current;
+            const isLow = isUsbAudio || audioBufferModeRef.current === 'low';
+            const prebuffer = isUsbAudio ? 0.025 : isLow ? 0.035 : 0.065;
+            const maxDrift = isUsbAudio ? 0.12 : isLow ? 0.16 : 0.28;
+            const minLead = isUsbAudio ? 0.008 : 0.01;
 
             if (nextStartTime < now + minLead || nextStartTime - now > maxDrift) {
               nextStartTime = now + prebuffer;
@@ -1544,8 +1687,8 @@ export default function App() {
     const captureHeight = useHd ? 1080 : useSaver ? 480 : 720;
     const targetFps = useHd ? 30 : useSaver ? 30 : 60;
     const maxEdge = useHd ? 1920 : useSaver ? 854 : 1280;
-    const jpegQuality = useHd ? 0.76 : useSaver ? 0.6 : isUsbTarget ? 0.68 : 0.7;
-    const targetIntervalMs = useHd ? 25 : useSaver ? 30 : 16;
+    const jpegQuality = useHd ? (isUsbTarget ? 0.8 : 0.76) : useSaver ? 0.62 : isUsbTarget ? 0.76 : 0.7;
+    const targetIntervalMs = useHd ? (isUsbTarget ? 22 : 25) : useSaver ? 28 : 16;
 
     let ctrlUrl = '';
     if (pcTouchControl && window.AirCastDesktop?.getControlUrl) {
@@ -1586,7 +1729,9 @@ export default function App() {
       setTargetName(label);
       setCastState('casting');
       setShowUsbPanel(false);
-      showToast(t.castPcStarted(label), 'success');
+      if (!isUsbTarget) {
+        showToast(t.castPcStarted(label), 'success');
+      }
 
       const vTrack = stream.getVideoTracks()[0];
       if (vTrack) vTrack.onended = () => stopCasting();
@@ -1793,20 +1938,20 @@ export default function App() {
       .catch(() => {});
   }, [showUsbPanel, selectedDisplayId]);
 
-  // SuperDisplay-style Auto-Connect when a USB phone/tablet is plugged in (desktop .exe)
+  // Silent zero-click instant ADB USB-A ↔ USB-C auto-connect on Windows PC
   useEffect(() => {
-    if (!isDesktopApp || !autoConnectUsb || castState !== 'idle') return;
+    if (!isDesktopApp || !autoConnectUsb || castState !== 'idle' || sessions.length > 0) return;
     const usbPeer = udpPeers.find((p) => p.usb);
     if (!usbPeer) {
       lastAutoUsbPinRef.current = '';
       return;
     }
-    const key = `${usbPeer.pin}:${usbPeer.serverUrl || ''}`;
+    const key = `${usbPeer.serial || usbPeer.pin}:${usbPeer.serverUrl || ''}`;
     if (lastAutoUsbPinRef.current === key) return;
     lastAutoUsbPinRef.current = key;
     handleSelectDevice(usbPeer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDesktopApp, autoConnectUsb, castState, udpPeers]);
+  }, [isDesktopApp, autoConnectUsb, castState, sessions.length, udpPeers]);
 
   // Send remote touch/mouse event back to Windows PC
   const sendRemoteInput = useCallback(
@@ -2070,14 +2215,48 @@ export default function App() {
     );
   };
 
-  const handleDetectOrConnectUsb = async () => {
-    // 1. Inside Android APK -> jump straight to USB Tethering settings
-    if (window.AndroidTVBridge?.openUsbTetheringSettings) {
-      window.AndroidTVBridge.openUsbTetheringSettings();
+  const handleSwapUsbDirection = useCallback(async () => {
+    const currentlyCasting = castState === 'casting' || nativeCasting;
+    if (isDesktopApp && window.AirCastDesktop?.swapUsbDirection) {
+      const targetDir = currentlyCasting ? 'tablet-to-pc' : 'pc-to-tablet';
+      await window.AirCastDesktop.swapUsbDirection(targetDir).catch(() => {});
       return;
     }
+    if (isAndroidApp && window.AndroidTVBridge) {
+      const pcUrl = (usbAdbPcUrlRef.current || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+      if (currentlyCasting) {
+        window.AndroidTVBridge.stopNativeScreenCast?.();
+        setNativeCasting(false);
+        setCastState('idle');
+        setTargetName('');
+        window.AndroidTVBridge.swapUsbToPc?.(pcUrl);
+      } else {
+        stopPcmAudio();
+        setSessions([]);
+        applySessionPrimary(null);
+        try {
+          const res = await fetch(`${pcUrl}/api/rooms`, { cache: 'no-store' });
+          const data = (await res.json()) as { rooms?: Array<{ pin?: string }> };
+          const pin = data.rooms?.find((x) => x.pin && x.pin !== selfPin)?.pin || data.rooms?.[0]?.pin || '';
+          if (pin && window.AndroidTVBridge.startNativeScreenCast) {
+            window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
+            directCastTargetRef.current = { base: pcUrl, pin };
+            const preset = pcFpsMode === 'saver' ? 'saver' : 'fast';
+            const started = window.AndroidTVBridge.startNativeScreenCast(pcUrl, pin, deviceName, preset);
+            if (started) {
+              setTargetName('Windows PC');
+              setCastState('connecting');
+            }
+          }
+        } catch {
+          // ignore if ADB reverse not reachable
+        }
+      }
+    }
+  }, [applySessionPrimary, castState, deviceName, isAndroidApp, isDesktopApp, nativeCasting, pcFpsMode, selfPin, stopPcmAudio]);
 
-    // 2. Inside Windows AirCast-PC.exe -> scan USB Tethering gateways + auto-ADB without navigating away!
+  const handleDetectOrConnectUsb = async () => {
+    // 1. Inside Windows AirCast-PC.exe -> fast ADB-only scan & auto-launch
     if (window.AirCastDesktop?.scanUsb) {
       try {
         const status = await window.AirCastDesktop.scanUsb();
@@ -2087,13 +2266,15 @@ export default function App() {
             peers.map((p) => ({
               id: p.id,
               name: p.name,
-              deviceType: p.deviceType || 'phone',
+              deviceType: p.deviceType || 'tablet',
               ip: p.ip,
               port: p.port,
               pin: p.pin,
               serverUrl: p.serverUrl,
               source: 'udp' as const,
               usb: Boolean(p.usb),
+              transport: p.transport,
+              serial: p.serial,
             }))
           );
           const usbPeer = peers.find((p) => p.usb) || peers[0];
@@ -2102,20 +2283,50 @@ export default function App() {
             setUsbDeviceName(usbPeer.name.replace(/\s*\(USB\)\s*$/i, ''));
             if (usbPeer.serverUrl) setTargetPhoneIp(usbPeer.serverUrl);
             setShowUsbPanel(false);
-            showToast(t.usbDetectedToast(usbPeer.name), 'success');
+            handleSelectDevice({
+              id: usbPeer.id,
+              name: usbPeer.name,
+              deviceType: usbPeer.deviceType || 'tablet',
+              ip: usbPeer.ip,
+              port: usbPeer.port,
+              pin: usbPeer.pin,
+              serverUrl: usbPeer.serverUrl,
+              source: 'udp',
+              usb: Boolean(usbPeer.usb),
+              transport: usbPeer.transport,
+              serial: usbPeer.serial,
+            });
             return;
           }
-        }
-        if (status?.gateways && status.gateways.length > 0) {
-          const gw = status.gateways.find((ip) => ip.startsWith('192.168.42.')) || status.gateways[0];
-          if (gw && !targetPhoneIp) setTargetPhoneIp(`http://${gw}:3000`);
         }
         if (status?.adbDevices && status.adbDevices.length > 0) {
           setUsbConnected(true);
           setUsbDeviceName(`USB (${status.adbDevices[0]})`);
+          window.AirCastDesktop?.launchUsbTablet?.().catch(() => {});
         }
       } catch {
         // fall through to message
+      }
+      showToast(t.usbDirectNotFound, 'info');
+      return;
+    }
+
+    // 2. Inside Android APK -> check reverse ADB tunnel immediately without leaving app
+    if (isAndroidApp) {
+      const pcUrl = (usbAdbPcUrlRef.current || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+      try {
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 700);
+        const res = await fetch(`${pcUrl}/api/rooms`, { signal: ctrl.signal, cache: 'no-store' });
+        window.clearTimeout(timer);
+        if (res.ok) {
+          setUsbConnected(true);
+          setUsbDeviceName('PC USB');
+          setShowUsbPanel(false);
+          return;
+        }
+      } catch {
+        // not attached yet
       }
       showToast(t.usbDirectNotFound, 'info');
       return;
@@ -2538,6 +2749,71 @@ export default function App() {
                         if (!touchStateRef.current.moved) touchStateRef.current.lastTapAt = now;
                       }
                     }}
+                    onPointerDown={(e) => {
+                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      const norm = mapTouchToNormalized(e.clientX, e.clientY);
+                      if (!norm) return;
+                      touchStateRef.current.down = true;
+                      touchStateRef.current.moved = false;
+                      touchStateRef.current.twoFinger = false;
+                      touchStateRef.current.startX = e.clientX;
+                      touchStateRef.current.startY = e.clientY;
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {}
+                      sendRemoteInput({ action: 'down', nx: norm.nx, ny: norm.ny });
+                    }}
+                    onPointerMove={(e) => {
+                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+                      if (!touchStateRef.current.down) return;
+                      const now = Date.now();
+                      if (now - touchStateRef.current.lastMoveAt < 28) return;
+                      touchStateRef.current.lastMoveAt = now;
+                      if (
+                        Math.abs(e.clientX - touchStateRef.current.startX) > 6 ||
+                        Math.abs(e.clientY - touchStateRef.current.startY) > 6
+                      ) {
+                        touchStateRef.current.moved = true;
+                      }
+                      const norm = mapTouchToNormalized(e.clientX, e.clientY);
+                      if (norm) sendRemoteInput({ action: 'move', nx: norm.nx, ny: norm.ny });
+                    }}
+                    onPointerUp={(e) => {
+                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+                      if (!touchStateRef.current.down) return;
+                      e.stopPropagation();
+                      const norm = mapTouchToNormalized(e.clientX, e.clientY);
+                      touchStateRef.current.down = false;
+                      try {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      } catch {}
+                      if (!norm) return;
+                      const now = Date.now();
+                      if (!touchStateRef.current.moved && now - touchStateRef.current.lastTapAt < 320) {
+                        sendRemoteInput({ action: 'up', nx: norm.nx, ny: norm.ny });
+                        sendRemoteInput({ action: 'dblclick', nx: norm.nx, ny: norm.ny });
+                        touchStateRef.current.lastTapAt = 0;
+                      } else {
+                        sendRemoteInput({ action: 'up', nx: norm.nx, ny: norm.ny });
+                        if (!touchStateRef.current.moved) touchStateRef.current.lastTapAt = now;
+                      }
+                    }}
+                    onWheel={(e) => {
+                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      e.stopPropagation();
+                      const norm = mapTouchToNormalized(e.clientX, e.clientY);
+                      sendRemoteInput({
+                        action: 'scroll',
+                        dy: -e.deltaY,
+                        nx: norm ? norm.nx : 0.5,
+                        ny: norm ? norm.ny : 0.5,
+                      });
+                    }}
                     onContextMenu={(e) => {
                       if (idx !== 0 || !sess.controlUrl || !touchMode) return;
                       e.preventDefault();
@@ -2723,6 +2999,20 @@ export default function App() {
                 </button>
               )}
 
+              {(receiveTransport === 'usb-adb' || (usbConnected && isDesktopApp)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleSwapUsbDirection();
+                  }}
+                  aria-label={t.usbSwapDir}
+                  title={t.usbSwapDir}
+                  className="ac-tool-btn"
+                >
+                  <ArrowLeftRight className="ac-icon-sm ac-icon-sky" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={toggleMute}
@@ -2833,6 +3123,19 @@ export default function App() {
               <span className="ac-vol-pct">
                 {senderMuted ? '0%' : `${senderVolume}%`}
               </span>
+              {directCastTargetRef.current?.base.includes('127.0.0.1:') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleSwapUsbDirection();
+                  }}
+                  aria-label={t.usbSwapDir}
+                  title={t.usbSwapDir}
+                  className="ac-vol-btn ac-vol-btn-end"
+                >
+                  <ArrowLeftRight className="ac-icon-sm ac-icon-sky" />
+                </button>
+              )}
             </div>
           )}
 
@@ -3087,11 +3390,7 @@ export default function App() {
                 className="ac-sec-btn"
               >
                 <Usb className="ac-icon-sm ac-icon-sky" />
-                <span className="ac-btn-text-gap">
-                  {window.AndroidTVBridge?.openUsbTetheringSettings
-                    ? t.usbTetherBtn
-                    : t.usbCheckBtn}
-                </span>
+                <span className="ac-btn-text-gap">{t.usbCheckBtn}</span>
               </button>
 
               {isDesktopApp && (

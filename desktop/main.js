@@ -232,6 +232,21 @@ if (!gotLock) {
       ipcMain.handle('aircast:scan-usb', () =>
         localServer ? localServer.scanUsb() : { connected: false, peers: [] }
       );
+      ipcMain.handle('aircast:usb-adb-state', () =>
+        localServer && localServer.getUsbAdbState
+          ? localServer.getUsbAdbState()
+          : { connected: false, adbFound: false, serial: '', deviceName: '' }
+      );
+      ipcMain.handle('aircast:usb-swap', (_evt, targetDir) =>
+        localServer && localServer.swapUsbDirection
+          ? localServer.swapUsbDirection(String(targetDir || 'toggle'))
+          : { ok: false }
+      );
+      ipcMain.handle('aircast:usb-launch-tablet', () =>
+        localServer && localServer.launchTabletApp
+          ? localServer.launchTabletApp()
+          : { ok: false }
+      );
       ipcMain.handle('aircast:get-displays', async () => {
         const list = await getDisplayListWithBounds();
         return list.map(({ id, name, width, height }) => ({ id, name, width, height }));

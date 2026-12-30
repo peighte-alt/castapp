@@ -242,6 +242,8 @@ class MainActivity : ComponentActivity() {
     private var pendingCastPin: String = ""
     private var pendingCastSenderName: String = "Android Phone"
     private var pendingCastQuality: String = "hd"
+    @Volatile private var pendingUsbPcUrl: String = ""
+    @Volatile private var usbAdbAutoActive: Boolean = false
 
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
@@ -283,6 +285,11 @@ ${keepAwakeFlag}
         registerUsbReceiver()
 
         val server = LocalLanServer(applicationContext, 3000)
+        server.usbCommandListener = { cmd, pin, pcUrl ->
+            runOnUiThread {
+                handleUsbCommand(cmd, pin, pcUrl)
+            }
+        }
         val serverStarted = try {
             server.start()
         } catch (_: Throwable) {
@@ -296,6 +303,7 @@ ${keepAwakeFlag}
         if (serverStarted) {
             localServer = server
         }
+        handleUsbLaunchIntent(intent)
         val isTv = try {
             val uiMode = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
             uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
@@ -407,6 +415,73 @@ ${keepAwakeFlag}
                 text = "Unable to initialize Android System WebView.\\nPlease update 'Android System WebView' from Google Play Store.\\n\\n\${e.localizedMessage ?: ""}"
             }
             setContentView(tv)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUsbLaunchIntent(intent)
+    }
+
+    private fun handleUsbLaunchIntent(launchIntent: Intent?) {
+        val li = launchIntent ?: return
+        val autoFlag = li.getBooleanExtra("aircast_usb_auto", false)
+        val rawPcUrl = li.getStringExtra("aircast_pc_url").orEmpty().trim()
+        if (!autoFlag && rawPcUrl.isEmpty()) return
+        val safePcUrl = if (rawPcUrl.startsWith("http://127.0.0.1:")) rawPcUrl else "http://127.0.0.1:3000"
+        pendingUsbPcUrl = safePcUrl
+        usbAdbAutoActive = true
+        usbConnected = true
+        if (usbDeviceName.isEmpty()) usbDeviceName = "PC USB"
+        runOnUiThread {
+            try {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                applyImmersiveFullscreen(true)
+            } catch (_: Throwable) {
+            }
+            val wv = webView ?: return@runOnUiThread
+            val detail = JSONObject()
+                .put("auto", true)
+                .put("pcUrl", safePcUrl)
+                .put("transport", "usb-adb")
+                .toString()
+            val js = "window.dispatchEvent(new CustomEvent('aircast:usb-adb-auto', { detail: \$detail }));"
+            try {
+                wv.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun handleUsbCommand(cmd: String, pin: String, pcUrl: String) {
+        val safePc = if (pcUrl.startsWith("http://127.0.0.1:")) pcUrl else pendingUsbPcUrl.ifEmpty { "http://127.0.0.1:3000" }
+        when (cmd) {
+            "stop-cast" -> {
+                try {
+                    val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                        action = ScreenCaptureService.ACTION_STOP
+                    }
+                    startService(stopIntent)
+                } catch (_: Throwable) {
+                }
+            }
+            "start-cast" -> {
+                if (safePc.isNotEmpty()) pendingUsbPcUrl = safePc
+                usbAdbAutoActive = true
+            }
+        }
+        val wv = webView ?: return
+        val detail = JSONObject()
+            .put("cmd", cmd)
+            .put("pin", pin)
+            .put("pcUrl", safePc)
+            .put("transport", "usb-adb")
+            .toString()
+        val js = "window.dispatchEvent(new CustomEvent('aircast:usb-command', { detail: \$detail }));"
+        try {
+            wv.evaluateJavascript(js, null)
+        } catch (_: Throwable) {
         }
     }
 
@@ -816,6 +891,34 @@ ${keepAwakeFlag}
         }
 
         @JavascriptInterface
+        fun getPendingUsbAutoJson(): String {
+            return JSONObject()
+                .put("auto", activity.usbAdbAutoActive)
+                .put("pcUrl", activity.pendingUsbPcUrl)
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun swapUsbToPc(pcUrl: String): Boolean {
+            val base = if (pcUrl.startsWith("http://127.0.0.1:")) pcUrl.trimEnd('/') else activity.pendingUsbPcUrl.trimEnd('/').ifEmpty { "http://127.0.0.1:3000" }
+            Thread({
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    conn = (java.net.URL("\$base/api/usb/swap?dir=pc-to-tablet").openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 1500
+                        readTimeout = 1500
+                    }
+                    conn.responseCode
+                } catch (_: Throwable) {
+                } finally {
+                    try { conn?.disconnect() } catch (_: Throwable) {}
+                }
+            }, "AirCast-UsbSwap").apply { isDaemon = true; start() }
+            return true
+        }
+
+        @JavascriptInterface
         fun openUsbTetheringSettings(): Boolean {
             return try {
                 val tetherIntent = Intent().apply {
@@ -1168,6 +1271,9 @@ class LocalLanServer(
     var port: Int = preferredPort
         private set
 
+    @Volatile
+    var usbCommandListener: ((String, String, String) -> Unit)? = null
+
     fun setFriendlyName(name: String) {
         val clean = name.trim().take(48)
         if (clean.isEmpty()) return
@@ -1352,6 +1458,46 @@ class LocalLanServer(
                 if (rawPath == "/api/mirror/stop" && (method == "POST" || method == "GET")) {
                     dlnaState = "STOPPED"
                     handleMirrorStop(queryParams["pin"], queryParams["sid"], queryParams["by"], output)
+                    break
+                }
+
+                if (rawPath == "/api/usb/command" && (method == "POST" || method == "GET")) {
+                    val cmd = queryParams["cmd"].orEmpty().trim().take(32)
+                    val pin = normalizePin(queryParams["pin"])
+                    val rawPcUrl = queryParams["pcUrl"].orEmpty().trim().take(120)
+                    val safePcUrl = if (rawPcUrl.startsWith("http://127.0.0.1:")) rawPcUrl else "http://127.0.0.1:3000"
+                    if (cmd == "stop-cast") {
+                        for (key in mirrorChannels.keys.toList()) {
+                            val ch = mirrorChannels.remove(key)
+                            if (ch != null) {
+                                synchronized(ch.lock) {
+                                    ch.active = false
+                                    ch.stopped = true
+                                    ch.lock.notifyAll()
+                                }
+                                synchronized(ch.audioLock) {
+                                    ch.audioActive = false
+                                    ch.stopped = true
+                                    ch.audioQueue.clear()
+                                    ch.audioLock.notifyAll()
+                                }
+                            }
+                        }
+                    }
+                    if (cmd.isNotEmpty()) {
+                        usbCommandListener?.invoke(cmd, pin, safePcUrl)
+                        val cmdObj = JSONObject()
+                            .put("type", "usb:command")
+                            .put("action", cmd)
+                            .put("pin", pin)
+                            .put("url", safePcUrl)
+                            .put("transport", "usb-adb")
+                        val txt = cmdObj.toString()
+                        for (c in allClients) {
+                            c.sendText(txt)
+                        }
+                    }
+                    sendJson(output, "200 OK", JSONObject().put("ok", true).put("cmd", cmd), true)
                     break
                 }
 
@@ -2064,6 +2210,9 @@ class LocalLanServer(
             }
             if (!safeCtrl.isNullOrEmpty()) {
                 startedObj.put("controlUrl", safeCtrl)
+                if (safeCtrl.startsWith("http://127.0.0.1:")) {
+                    startedObj.put("transport", "usb-adb")
+                }
             }
             room?.receiver?.sendText(startedObj.toString())
         }

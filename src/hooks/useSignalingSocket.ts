@@ -24,6 +24,11 @@ export interface SignalMessage {
   payload?: unknown;
   rooms?: ActiveRoom[];
   message?: string;
+  transport?: string;
+  serial?: string;
+  connected?: boolean;
+  deviceName?: string;
+  serverUrl?: string;
 }
 
 export function useSignalingSocket(onMessage: (msg: SignalMessage) => void) {

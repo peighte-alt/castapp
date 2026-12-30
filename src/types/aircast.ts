@@ -58,6 +58,8 @@ export interface DiscoveredPeer {
   source: 'udp' | 'ws';
   busy?: boolean;
   usb?: boolean;
+  transport?: string;
+  serial?: string;
 }
 
 declare global {
@@ -88,6 +90,8 @@ declare global {
       toggleSystemBars?: () => boolean;
       isUsbConnected?: () => boolean;
       getUsbDeviceName?: () => string;
+      getPendingUsbAutoJson?: () => string;
+      swapUsbToPc?: (pcUrl: string) => boolean;
       openUsbTetheringSettings?: () => boolean;
       savePcUsbLauncherToDownloads?: () => boolean;
       openSystemCastSettings?: () => boolean;
@@ -108,6 +112,8 @@ declare global {
           pin: string;
           serverUrl: string;
           usb?: boolean;
+          transport?: string;
+          serial?: string;
         }>
       >;
       scanUsb?: () => Promise<{
@@ -124,8 +130,24 @@ declare global {
           pin: string;
           serverUrl: string;
           usb?: boolean;
+          transport?: string;
+          serial?: string;
         }>;
       }>;
+      getUsbAdbState?: () => Promise<{
+        connected: boolean;
+        adbFound?: boolean;
+        adbDevices?: string[];
+        serial?: string;
+        deviceName?: string;
+        pin?: string;
+        serverUrl?: string;
+      }>;
+      swapUsbDirection?: (targetDir: 'pc-to-tablet' | 'tablet-to-pc' | 'toggle') => Promise<{
+        ok: boolean;
+        direction?: string;
+      }>;
+      launchUsbTablet?: () => Promise<{ ok: boolean; serial?: string }>;
       getDisplays?: () => Promise<Array<{ id: string; name: string; width: number; height: number }>>;
       selectDisplay?: (sourceId: string) => Promise<{ ok: boolean; selectedId?: string }>;
       getControlUrl?: (targetBase: string) => Promise<string>;

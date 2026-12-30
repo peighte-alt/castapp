@@ -6,11 +6,15 @@ const crypto = require('node:crypto');
 const dgram = require('node:dgram');
 const { execFile } = require('node:child_process');
 const { createDlnaRenderer } = require('./dlnaServer');
+const { createAdbInput } = require('./adbInput');
 
 const DISCOVERY_PORT = 45678;
 const BEACON_INTERVAL_MS = 2000;
 const PEER_TIMEOUT_MS = 10000;
-const USB_PEER_TIMEOUT_MS = 8500;
+const USB_PEER_TIMEOUT_MS = 4500;
+const ADB_POLL_INTERVAL_MS = 800;
+const ANDROID_COMPONENT = 'com.aircast.tv.offline/.MainActivity';
+const SAFE_ADB_SERIAL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -200,6 +204,41 @@ function httpGetJson(urlStr, timeoutMs = 850) {
   });
 }
 
+function httpPostSimple(urlStr, timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      resolve(val);
+    };
+    try {
+      const u = new URL(urlStr);
+      const req = http.request(
+        {
+          hostname: u.hostname,
+          port: u.port || 80,
+          path: `${u.pathname}${u.search}`,
+          method: 'POST',
+          timeout: timeoutMs,
+        },
+        (resp) => {
+          resp.resume();
+          resp.on('end', () => finish(resp.statusCode >= 200 && resp.statusCode < 300));
+        }
+      );
+      req.on('error', () => finish(false));
+      req.on('timeout', () => {
+        req.destroy();
+        finish(false);
+      });
+      req.end();
+    } catch {
+      finish(false);
+    }
+  });
+}
+
 function normalizePin(raw) {
   const d = String(raw || '').replace(/\D/g, '').slice(0, 6);
   return d.length === 6 ? `${d.slice(0, 3)}-${d.slice(3, 6)}` : '';
@@ -284,7 +323,13 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
   let lastGateways = [];
   let lastAdbFound = false;
   let lastAdbDevices = [];
+  let lastAdbSerial = '';
+  let lastAdbModel = '';
+  let lastTunnelSerial = '';
+  let lastLaunchAttemptAt = 0;
   let usbScanBusy = false;
+  let activeUsbPin = '';
+  const adbInput = createAdbInput(findAdbBinary);
 
   function updateDiscoveryInfo(info) {
     if (!info || typeof info !== 'object') return;
@@ -319,6 +364,8 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         serverUrl: peer.serverUrl,
         source: 'udp',
         usb: true,
+        transport: peer.transport || 'usb-adb',
+        serial: peer.serial || undefined,
       });
     }
 
@@ -342,98 +389,239 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
     return out;
   }
 
+  function getUsbAdbState() {
+    return {
+      connected: Boolean(lastAdbSerial) || usbPeers.size > 0,
+      adbFound: lastAdbFound,
+      adbDevices: lastAdbDevices,
+      serial: lastAdbSerial,
+      deviceName: lastAdbModel,
+      pin: activeUsbPin,
+      serverUrl: lastAdbSerial ? 'http://127.0.0.1:3001' : '',
+    };
+  }
+
+  async function launchTabletApp(forceSerial = '') {
+    const serial = SAFE_ADB_SERIAL_RE.test(forceSerial) ? forceSerial : lastAdbSerial;
+    if (!serial) return { ok: false };
+    const adbBin = findAdbBinary();
+    const res = await execFileAsync(
+      adbBin,
+      [
+        '-s',
+        serial,
+        'shell',
+        'am',
+        'start',
+        '-n',
+        ANDROID_COMPONENT,
+        '--ez',
+        'aircast_usb_auto',
+        'true',
+        '--es',
+        'aircast_pc_url',
+        `http://127.0.0.1:${activePort}`,
+      ],
+      2200
+    );
+    return { ok: res.ok, serial };
+  }
+
+  async function swapUsbDirection(targetDir = 'toggle') {
+    const dir = String(targetDir || 'toggle');
+    let nextDir = dir;
+    if (dir === 'toggle') {
+      const anyActiveIncoming = Array.from(channels.values()).some((ch) => ch.active);
+      nextDir = anyActiveIncoming ? 'pc-to-tablet' : 'tablet-to-pc';
+    }
+    if (nextDir === 'pc-to-tablet') {
+      for (const pin of Array.from(channels.keys())) {
+        stoppedUntil.delete(pin);
+        cleanupChannel(pin, 'swap');
+      }
+      if (lastAdbSerial) {
+        httpPostSimple('http://127.0.0.1:3001/api/usb/command?cmd=stop-cast', 800).catch(() => {});
+      }
+      broadcastAll({
+        type: 'usb:start-pc-cast',
+        serverUrl: 'http://127.0.0.1:3001',
+        pin: activeUsbPin,
+        deviceName: lastAdbModel || 'Tablet',
+        transport: 'usb-adb',
+      });
+      return { ok: true, direction: 'pc-to-tablet' };
+    }
+    if (nextDir === 'tablet-to-pc') {
+      if (selfPin) stoppedUntil.delete(selfPin);
+      if (lastAdbSerial) {
+        adbInput.refreshScreenSize(lastAdbSerial);
+      }
+      const encPin = encodeURIComponent(selfPin || '');
+      const encPc = encodeURIComponent(`http://127.0.0.1:${activePort}`);
+      const ok = await httpPostSimple(
+        `http://127.0.0.1:3001/api/usb/command?cmd=start-cast&pin=${encPin}&pcUrl=${encPc}`,
+        1500
+      );
+      broadcastAll({
+        type: 'usb:expect-tablet-cast',
+        serial: lastAdbSerial,
+        deviceName: lastAdbModel || 'Tablet',
+        transport: 'usb-adb',
+      });
+      return { ok, direction: 'tablet-to-pc' };
+    }
+    return { ok: false, direction: '' };
+  }
+
   async function scanUsbAndGateways() {
     if (usbScanBusy) {
       return {
-        connected: usbPeers.size > 0 || lastAdbDevices.length > 0,
-        adbFound: lastAdbFound,
-        adbDevices: lastAdbDevices,
+        ...getUsbAdbState(),
         gateways: lastGateways,
         peers: getPeersList(),
       };
     }
     usbScanBusy = true;
     try {
-      // 1. Auto-forward ADB USB devices if adb is available (zero manual command!)
       const adbBin = findAdbBinary();
-      const devRes = await execFileAsync(adbBin, ['devices'], 1800);
+      const devRes = await execFileAsync(adbBin, ['devices', '-l'], 1200);
       lastAdbFound = devRes.ok;
-      const serials = [];
+
+      const found = [];
       if (devRes.ok) {
         for (const line of devRes.stdout.split(/\r?\n/)) {
-          const m = line.trim().match(/^([^\s]+)\s+device$/);
-          if (m && m[1]) serials.push(m[1]);
-        }
-      }
-      lastAdbDevices = serials;
-      for (const serial of serials.slice(0, 1)) {
-        await execFileAsync(adbBin, ['-s', serial, 'forward', 'tcp:3001', 'tcp:3000'], 1800);
-        await execFileAsync(
-          adbBin,
-          ['-s', serial, 'reverse', `tcp:${activePort}`, `tcp:${activePort}`],
-          1800
-        );
-      }
-
-      // 2. Collect candidate URLs: ADB direct + active Default Gateways (exact USB Tethering phone IP!) + common Android USB IPs
-      const candidates = new Map(); // url -> { ip, port, tag }
-      candidates.set('http://127.0.0.1:3001', { ip: '127.0.0.1', port: 3001, tag: 'USB' });
-
-      const gateways = await getDefaultGateways();
-      lastGateways = gateways;
-      for (const gw of gateways) {
-        candidates.set(`http://${gw}:3000`, { ip: gw, port: 3000, tag: 'USB' });
-      }
-
-      const localIps = getLocalAddresses();
-      for (const lip of localIps) {
-        const parts = lip.split('.');
-        if (parts.length === 4) {
-          const p = `${parts[0]}.${parts[1]}.${parts[2]}`;
-          const g129 = `${p}.129`;
-          const g1 = `${p}.1`;
-          if (g129 !== lip) candidates.set(`http://${g129}:3000`, { ip: g129, port: 3000, tag: 'USB' });
-          if (g1 !== lip) candidates.set(`http://${g1}:3000`, { ip: g1, port: 3000, tag: 'LAN' });
-        }
-      }
-      candidates.set('http://192.168.42.129:3000', { ip: '192.168.42.129', port: 3000, tag: 'USB' });
-
-      const entries = Array.from(candidates.entries()).slice(0, 12);
-      await Promise.all(
-        entries.map(async ([baseUrl, meta]) => {
-          const data = await httpGetJson(`${baseUrl}/api/rooms`, 850);
-          if (!data || !Array.isArray(data.rooms) || !data.rooms.length) return;
-          const room = data.rooms.find((r) => r && r.pin) || data.rooms[0];
-          const pin = normalizePin(room && room.pin);
-          if (!pin || pin === selfPin) return;
-          const cleanName = String(room.name || 'Phone').trim().slice(0, 40) || 'Phone';
-          const key = `usb-${pin}`;
-          const existing = usbPeers.get(key);
-          // Prefer direct 127.0.0.1:3001 ADB bridge if both exist
-          if (existing && existing.ip === '127.0.0.1' && meta.ip !== '127.0.0.1' && Date.now() - existing.lastSeen < 4000) {
-            return;
+          const trimmed = line.trim();
+          const m = trimmed.match(/^([^\s]+)\s+device(?:\s+(.*))?$/);
+          if (m && m[1] && SAFE_ADB_SERIAL_RE.test(m[1])) {
+            const extra = m[2] || '';
+            const modelMatch = extra.match(/model:([^\s]+)/i);
+            const cleanModel = modelMatch ? modelMatch[1].replace(/_/g, ' ') : '';
+            found.push({ serial: m[1], model: cleanModel });
           }
+        }
+      }
+
+      lastAdbDevices = found.map((d) => d.serial);
+      const primary = found[0] || null;
+
+      if (!primary) {
+        const hadConnected = Boolean(lastAdbSerial) || usbPeers.size > 0;
+        lastAdbSerial = '';
+        lastAdbModel = '';
+        lastTunnelSerial = '';
+        activeUsbPin = '';
+        usbPeers.clear();
+        adbInput.setDevice('');
+        if (hadConnected) {
+          broadcastAll({
+            type: 'usb:adb-state',
+            connected: false,
+            serial: '',
+            deviceName: '',
+            pin: '',
+          });
+        }
+        return {
+          ...getUsbAdbState(),
+          gateways: lastGateways,
+          peers: getPeersList(),
+        };
+      }
+
+      const prevSerial = lastAdbSerial;
+      const serial = primary.serial;
+      lastAdbSerial = serial;
+      if (primary.model) lastAdbModel = primary.model;
+      adbInput.setDevice(serial);
+
+      // Establish dual localhost tunnels in parallel when newly attached or missing
+      if (lastTunnelSerial !== serial) {
+        await Promise.all([
+          execFileAsync(adbBin, ['-s', serial, 'forward', 'tcp:3001', 'tcp:3000'], 1200),
+          execFileAsync(
+            adbBin,
+            ['-s', serial, 'reverse', `tcp:${activePort}`, `tcp:${activePort}`],
+            1200
+          ),
+        ]);
+        lastTunnelSerial = serial;
+      }
+
+      // Probe tablet's embedded server strictly over ADB loopback (zero internet / zero tethering!)
+      let data = await httpGetJson('http://127.0.0.1:3001/api/rooms', 450);
+      if (!data || !Array.isArray(data.rooms) || !data.rooms.length) {
+        const now = Date.now();
+        if (now - lastLaunchAttemptAt > 6000) {
+          lastLaunchAttemptAt = now;
+          await launchTabletApp(serial);
+          await new Promise((r) => setTimeout(r, 450));
+          data = await httpGetJson('http://127.0.0.1:3001/api/rooms', 550);
+        } else {
+          // Re-ensure tunnels in case tablet restarted adb daemon or port briefly dropped
+          await Promise.all([
+            execFileAsync(adbBin, ['-s', serial, 'forward', 'tcp:3001', 'tcp:3000'], 1000),
+            execFileAsync(
+              adbBin,
+              ['-s', serial, 'reverse', `tcp:${activePort}`, `tcp:${activePort}`],
+              1000
+            ),
+          ]);
+        }
+      }
+
+      if (data && Array.isArray(data.rooms) && data.rooms.length > 0) {
+        const room = data.rooms.find((r) => r && r.pin) || data.rooms[0];
+        const pin = normalizePin(room && room.pin);
+        if (pin && pin !== selfPin) {
+          const cleanName =
+            String(room.name || lastAdbModel || 'Tablet').trim().slice(0, 40) || 'Tablet';
+          const key = `usb-adb-${serial}`;
+          const wasMissing = !usbPeers.has(key);
+          activeUsbPin = pin;
+          lastAdbModel = cleanName.replace(/\s*\(USB\)\s*$/i, '');
+          usbPeers.clear();
           usbPeers.set(key, {
             id: key,
-            name: meta.tag === 'USB' && !cleanName.includes('USB') ? `${cleanName} (USB)` : cleanName,
-            deviceType: String(room.deviceType || 'phone').slice(0, 16),
-            ip: meta.ip,
-            port: meta.port,
+            name: cleanName.includes('USB') ? cleanName : `${cleanName} (USB)`,
+            deviceType: String(room.deviceType || 'tablet').slice(0, 16),
+            ip: '127.0.0.1',
+            port: 3001,
             pin,
-            serverUrl: baseUrl,
+            serverUrl: 'http://127.0.0.1:3001',
             lastSeen: Date.now(),
+            transport: 'usb-adb',
+            serial,
           });
-        })
-      );
+          if (wasMissing || prevSerial !== serial) {
+            broadcastAll({
+              type: 'usb:adb-state',
+              connected: true,
+              serial,
+              deviceName: lastAdbModel,
+              pin,
+              serverUrl: 'http://127.0.0.1:3001',
+              transport: 'usb-adb',
+            });
+          }
+        }
+      } else if (prevSerial !== serial) {
+        broadcastAll({
+          type: 'usb:adb-state',
+          connected: true,
+          serial,
+          deviceName: lastAdbModel || 'Android Device',
+          pin: '',
+          serverUrl: 'http://127.0.0.1:3001',
+          transport: 'usb-adb',
+        });
+      }
     } catch {
-      // ignore transient scan error
+      // ignore transient ADB error
     } finally {
       usbScanBusy = false;
     }
     return {
-      connected: usbPeers.size > 0 || lastAdbDevices.length > 0,
-      adbFound: lastAdbFound,
-      adbDevices: lastAdbDevices,
+      ...getUsbAdbState(),
       gateways: lastGateways,
       peers: getPeersList(),
     };
@@ -555,17 +743,58 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
       return;
     }
 
-    if (p === '/api/usb/scan' || p === '/api/usb/status') {
+    if (p === '/api/usb/scan' || p === '/api/usb/status' || p === '/api/usb/adb-state') {
       const status = p === '/api/usb/scan'
         ? await scanUsbAndGateways()
         : {
-            connected: usbPeers.size > 0 || lastAdbDevices.length > 0,
-            adbFound: lastAdbFound,
-            adbDevices: lastAdbDevices,
+            ...getUsbAdbState(),
             gateways: lastGateways,
             peers: getPeersList(),
           };
       sendJson(res, 200, status);
+      return;
+    }
+
+    if (p === '/api/usb/launch-tablet' && (req.method === 'POST' || req.method === 'GET')) {
+      const rawAddr = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+      const allowedAddr = rawAddr === '127.0.0.1' || rawAddr === '::1' || isPrivateIpv4(rawAddr);
+      if (!allowedAddr) {
+        sendJson(res, 403, { ok: false });
+        return;
+      }
+      const resLaunch = await launchTabletApp();
+      sendJson(res, 200, resLaunch);
+      return;
+    }
+
+    if (p === '/api/usb/swap' && (req.method === 'POST' || req.method === 'GET')) {
+      const rawAddr = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+      const allowedAddr = rawAddr === '127.0.0.1' || rawAddr === '::1' || isPrivateIpv4(rawAddr);
+      if (!allowedAddr) {
+        sendJson(res, 403, { ok: false });
+        return;
+      }
+      const dir = String(parsed.searchParams.get('dir') || 'toggle');
+      const result = await swapUsbDirection(dir);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (p === '/api/usb/tablet-input' && req.method === 'POST') {
+      const rawAddr = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+      const allowedAddr = rawAddr === '127.0.0.1' || rawAddr === '::1' || isPrivateIpv4(rawAddr);
+      if (!allowedAddr) {
+        sendJson(res, 403, { ok: false });
+        return;
+      }
+      try {
+        const buf = await readBody(req, 4096);
+        const evt = JSON.parse(buf.toString('utf8'));
+        const ok = Boolean(adbInput.handleEvent(evt));
+        sendJson(res, 200, { ok });
+      } catch {
+        sendJson(res, 400, { ok: false });
+      }
       return;
     }
 
@@ -616,7 +845,15 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         ch.seq += 1;
         if (!wasActive) {
           const room = rooms.get(pin);
-          const controlUrl = isAllowedControlUrl(parsed.searchParams.get('ctrl'));
+          const rawAddr = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+          const isUsbLoopback =
+            (rawAddr === '127.0.0.1' || rawAddr === '::1') && Boolean(lastAdbSerial);
+          const explicitCtrl = isAllowedControlUrl(parsed.searchParams.get('ctrl'));
+          const autoTabletCtrl =
+            !explicitCtrl && isUsbLoopback
+              ? `http://127.0.0.1:${activePort}/api/usb/tablet-input`
+              : '';
+          const controlUrl = explicitCtrl || autoTabletCtrl;
           sendWs(room && room.receiver, {
             type: 'mirror:started',
             pin,
@@ -625,6 +862,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
             streamUrl: `/api/mirror/stream?pin=${encodeURIComponent(pin)}${sidParam}`,
             audioUrl: `/api/mirror/audio-stream?pin=${encodeURIComponent(pin)}${sidParam}`,
             controlUrl: controlUrl || undefined,
+            transport: isUsbLoopback ? 'usb-adb' : undefined,
             hasAudio: true,
             sampleRate: ch.sampleRate,
             channels: ch.channels,
@@ -1056,11 +1294,11 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
       }
     }, BEACON_INTERVAL_MS);
 
-    // Run immediately on launch, then every 3s to auto-detect USB Tethering & ADB phones
+    // Run immediately on launch, then every 800ms for instant ADB-only USB-A ↔ USB-C plug-and-play
     scanUsbAndGateways().catch(() => {});
     usbTimer = setInterval(() => {
       scanUsbAndGateways().catch(() => {});
-    }, 3000);
+    }, ADB_POLL_INTERVAL_MS);
   }
 
   function start() {
@@ -1092,6 +1330,7 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
   function stop() {
     if (beaconTimer) clearInterval(beaconTimer);
     if (usbTimer) clearInterval(usbTimer);
+    try { adbInput.stop(); } catch {}
     try { dlna.stop(); } catch {}
     try { udpSocket && udpSocket.close(); } catch {}
     for (const pin of Array.from(channels.keys())) cleanupChannel(pin, 'sender');
@@ -1123,6 +1362,9 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
     getPort: () => activePort,
     getPeers: getPeersList,
     scanUsb: scanUsbAndGateways,
+    getUsbAdbState,
+    swapUsbDirection,
+    launchTabletApp,
     getControlUrlFor,
     updateDiscoveryInfo,
   };
