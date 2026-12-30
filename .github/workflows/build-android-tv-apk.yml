@@ -16,15 +16,46 @@ on:
         required: false
         default: 'com.aircast.tv.offline'
       version_name:
-        description: 'Version Name (e.g. 1.0.0)'
+        description: 'Version Name override (blank = read desktop/package.json)'
         required: false
-        default: '1.0.0'
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      version_code: ${{ steps.ver.outputs.version_code }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Read version from desktop/package.json
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version_name || '' }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('desktop/package.json', 'utf8'));
+            const raw = String(process.env.INPUT_VERSION || pkg.version || '1.0.0').trim().replace(/^v/i, '');
+            const safe = raw.replace(/[^0-9A-Za-z._-]/g, '') || '1.0.0';
+            const m = safe.match(/^(\d+)\.(\d+)\.(\d+)/);
+            const code = m ? (Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3])) : 1;
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + safe + '\nversion_code=' + code + '\n');
+            console.log('Resolved version:', safe, 'versionCode:', code);
+          "
+
   build-and-release-apk:
+    needs: [ resolve-version ]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -45,7 +76,8 @@ jobs:
         env:
           ANDROID_APP_NAME: ${{ inputs.app_name || 'AirCast TV Offline' }}
           ANDROID_PACKAGE_ID: ${{ inputs.package_id || 'com.aircast.tv.offline' }}
-          ANDROID_VERSION_NAME: ${{ inputs.version_name || '1.0.0' }}
+          ANDROID_VERSION_NAME: ${{ needs.resolve-version.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ needs.resolve-version.outputs.version_code }}
         run: npx tsx scripts/export-android.ts
 
       - name: Set up JDK 17
@@ -72,16 +104,19 @@ jobs:
         working-directory: android-tv
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Rename APK asset
-        run: cp android-tv/app/build/outputs/apk/debug/app-debug.apk AirCast-TV-Offline.apk
+      - name: Rename APK asset with version
+        env:
+          APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: cp android-tv/app/build/outputs/apk/debug/app-debug.apk "AirCast-TV-Offline-v${APP_VERSION}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: AirCast-TV-Offline-APK
-          path: AirCast-TV-Offline.apk
+          path: AirCast-TV-Offline-v${{ needs.resolve-version.outputs.version }}.apk
 
   build-windows-exe:
+    needs: [ resolve-version ]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -124,21 +159,26 @@ jobs:
             Write-Warning "Could not bundle adb.exe: $_"
           }
 
-      - name: Build Windows installer AirCast-PC.exe
+      - name: Build Windows installer AirCast-PC-v${{ needs.resolve-version.outputs.version }}.exe
         working-directory: desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          APP_VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
+          node -e "const fs=require('fs'),j=JSON.parse(fs.readFileSync('package.json','utf8')); if(j.version!==process.env.APP_VERSION){j.version=process.env.APP_VERSION; fs.writeFileSync('package.json',JSON.stringify(j,null,2)+'\n');}"
           npm run build:win
           Get-ChildItem -Path release
 
-      - name: Verify AirCast-PC.exe output and Start Menu shortcut
+      - name: Verify versioned AirCast-PC EXE output and Start Menu shortcut
         shell: powershell
+        env:
+          APP_VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Get-Item "desktop/release/AirCast-PC.exe"
-          Write-Host "Built AirCast-PC.exe: $([math]::Round($exe.Length / 1MB, 2)) MB"
-          if ($exe.Length -lt 10MB) { throw "AirCast-PC.exe is unexpectedly small!" }
+          $exeName = "AirCast-PC-v$($env:APP_VERSION).exe"
+          $exe = Get-Item "desktop/release/$exeName"
+          Write-Host "Built ${exeName}: $([math]::Round($exe.Length / 1MB, 2)) MB"
+          if ($exe.Length -lt 10MB) { throw "$exeName is unexpectedly small!" }
           $appExe = Get-Item "desktop/release/win-unpacked/AirCastPC.exe"
           $header = [System.IO.File]::ReadAllBytes($appExe.FullName)[0..1]
           if ($header[0] -ne 0x4D -or $header[1] -ne 0x5A) { throw "AirCastPC.exe missing MZ PE header!" }
@@ -159,10 +199,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AirCast-PC-EXE
-          path: desktop/release/AirCast-PC.exe
+          path: desktop/release/AirCast-PC-v${{ needs.resolve-version.outputs.version }}.exe
 
   publish-release:
-    needs: [ build-and-release-apk, build-windows-exe ]
+    needs: [ resolve-version, build-and-release-apk, build-windows-exe ]
     if: ${{ !cancelled() && (needs.build-and-release-apk.result == 'success' || needs.build-windows-exe.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
@@ -183,6 +223,30 @@ jobs:
       - name: List Release Assets
         run: ls -lh release-assets
 
+      - name: Remove older APK/EXE assets from latest release
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          HAS_APK=0
+          HAS_EXE=0
+          compgen -G "release-assets/AirCast-TV-Offline-*.apk" > /dev/null && HAS_APK=1 || true
+          compgen -G "release-assets/AirCast-PC-*.exe" > /dev/null && HAS_EXE=1 || true
+          if ASSETS=$(gh release view latest --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null); then
+            echo "$ASSETS" | while IFS= read -r NAME; do
+              [ -z "$NAME" ] && continue
+              if [ "$HAS_APK" = "1" ] && [[ "$NAME" == AirCast-TV-Offline*.apk ]]; then
+                echo "Deleting old release asset: $NAME"
+                gh release delete-asset latest "$NAME" --repo "$REPO" --yes || true
+              fi
+              if [ "$HAS_EXE" = "1" ] && [[ "$NAME" == AirCast-PC*.exe ]]; then
+                echo "Deleting old release asset: $NAME"
+                gh release delete-asset latest "$NAME" --repo "$REPO" --yes || true
+              fi
+            done
+          fi
+
       - name: Publish GitHub Release (Tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -198,8 +262,8 @@ jobs:
           name: AirCast TV Offline (Latest APK & Windows EXE)
           body: |
             Download the installer for your device below:
-            - **`AirCast-TV-Offline.apk`** — Android TV, Google TV, Phone, Tablet (Wi-Fi / Hotspot / USB)
-            - **`AirCast-PC.exe`** — Windows 10/11 portable PC app (1-click PC ↔ Phone/Tablet/TV screen & audio mirroring, zero Node.js or browser setup required)
+            - **`AirCast-TV-Offline-v${{ needs.resolve-version.outputs.version }}.apk`** — Android TV, Google TV, Phone, Tablet (Wi-Fi / Hotspot / USB)
+            - **`AirCast-PC-v${{ needs.resolve-version.outputs.version }}.exe`** — Windows 10/11 portable PC app (1-click PC ↔ Phone/Tablet/TV screen & audio mirroring, zero Node.js or browser setup required)
             - Built automatically from `${{ github.sha }}`
           files: release-assets/*
           make_latest: 'true'

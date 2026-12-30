@@ -48,7 +48,7 @@
       ],
       "executableName": "AirCastPC",
       "icon": "icon.png",
-      "artifactName": "AirCast-PC.exe",
+      "artifactName": "AirCast-PC-v${version}.exe",
       "verifyUpdateCodeSignature": false
     },
     "nsis": {
@@ -62,7 +62,7 @@
       "shortcutName": "AirCast PC",
       "runAfterFinish": true,
       "include": "installer.nsh",
-      "artifactName": "AirCast-PC.exe"
+      "artifactName": "AirCast-PC-v${version}.exe"
     }
   },
   "devDependencies": {
