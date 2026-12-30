@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Bluetooth,
+  Cast,
   Check,
   ExternalLink,
   Eye,
@@ -127,6 +128,8 @@ const COPY = {
     createShortcut: 'បង្កើត Shortcut លើ Desktop',
     shortcutCreated: 'បានបង្កើត Shortcut "AirCast PC" លើ Desktop រួចរាល់',
     shortcutFailed: 'មិនអាចបង្កើត Shortcut លើ Desktop បានទេ',
+    fpsAuto: 'Auto (ច្បាស់+លឿន)',
+    fpsUltra: 'Native Ultra (ដើម)',
     fpsFast: '60 FPS (USB លឿន)',
     fpsHd: 'HD 1080p (ច្បាស់)',
     touchCtrlOn: 'Touch/Mouse: បើក',
@@ -158,6 +161,12 @@ const COPY = {
     incomingDismiss: 'រក្សាឧបករណ៍បច្ចុប្បន្ន',
     splitCount: (n: number) => `${n} អេក្រង់`,
     netHelpNote: 'ប្រើអ៊ីនធឺណិតឧបករណ៍ទី២ជំនួយពេលមានអ៊ីនធឺណិត និងប្តូរទៅ Local ដោយស្វ័យប្រវត្តិពេលគ្មានអ៊ីនធឺណិត។',
+    miracastTitle: 'Wireless Display (Miracast) ដើមរបស់ប្រព័ន្ធ',
+    miracastOpenBtn: 'បើក Wireless Display (Miracast)',
+    miracastWinHint: 'លើកុំព្យូទ័រ Windows សូមចុច Win + K ឬបើក "Wireless Display" ក្នុង Optional Features។',
+    miracastTvTip: 'Smart TV: បើក Miracast / Screen Share / Wireless Display លើ TV រួចជ្រើសឈ្មោះ TV។',
+    miracastPcTip: 'Windows PC: បើក Optional Features → Wireless Display ម្តង រួចចុច Win + K ដើម្បីភ្ជាប់។',
+    miracastAndroidTip: 'Android / Tablet: បើកផ្ទាំង Cast ដើម រួចបើក "Enable wireless display" ហើយជ្រើសឧបករណ៍។',
   },
   en: {
     title: 'Screen Projection',
@@ -229,6 +238,8 @@ const COPY = {
     createShortcut: 'Create Desktop Shortcut',
     shortcutCreated: 'Created "AirCast PC" shortcut on Desktop',
     shortcutFailed: 'Could not create Desktop shortcut',
+    fpsAuto: 'Auto (Sharp+Fast)',
+    fpsUltra: 'Native Ultra (1:1)',
     fpsFast: '60 FPS (Fast USB)',
     fpsHd: 'HD 1080p (Sharp)',
     touchCtrlOn: 'Touch/Mouse: ON',
@@ -260,6 +271,12 @@ const COPY = {
     incomingDismiss: 'Keep current device',
     splitCount: (n: number) => `${n} screens`,
     netHelpNote: 'Uses internet assist automatically when available and switches to direct local mode when offline.',
+    miracastTitle: 'Native Wireless Display (Miracast)',
+    miracastOpenBtn: 'Open Wireless Display (Miracast)',
+    miracastWinHint: 'On Windows, press Win + K or enable "Wireless Display" in Optional Features.',
+    miracastTvTip: 'Smart TV: Enable Miracast / Screen Share / Wireless Display on your TV and select it.',
+    miracastPcTip: 'Windows PC: Add Optional Features → Wireless Display once, then press Win + K to connect.',
+    miracastAndroidTip: 'Android / Tablet: Open system Cast settings, toggle "Enable wireless display", and pick your device.',
   },
 };
 
@@ -353,13 +370,13 @@ export default function App() {
       return '';
     }
   });
-  const [pcFpsMode, setPcFpsMode] = useState<'fast60' | 'hd1080' | 'saver'>(() => {
+  const [pcFpsMode, setPcFpsMode] = useState<'auto' | 'ultra' | 'fast60' | 'hd1080' | 'saver'>(() => {
     try {
       const saved = localStorage.getItem('aircast_pc_fps');
-      if (saved === 'hd1080' || saved === 'saver') return saved;
-      return 'fast60';
+      if (saved === 'auto' || saved === 'ultra' || saved === 'fast60' || saved === 'hd1080' || saved === 'saver') return saved;
+      return 'auto';
     } catch {
-      return 'fast60';
+      return 'auto';
     }
   });
   const [audioBufferMode, setAudioBufferMode] = useState<'smooth' | 'low'>(() => {
@@ -591,7 +608,7 @@ export default function App() {
       } else if (cmd === 'start-cast') {
         const pin = (custom.detail?.pin || '').trim();
         if (window.AndroidTVBridge?.startNativeScreenCast) {
-          const preset = pcFpsMode === 'saver' ? 'saver' : 'fast';
+          const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'auto' ? 'auto' : pcFpsMode === 'ultra' ? 'ultra' : 'fast';
           window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
           directCastTargetRef.current = { base: pcUrl, pin };
           const go = (targetPin: string) => {
@@ -1702,14 +1719,32 @@ export default function App() {
       return;
     }
 
+    const useAuto = pcFpsMode === 'auto';
+    const useUltra = pcFpsMode === 'ultra';
     const useHd = pcFpsMode === 'hd1080';
     const useSaver = pcFpsMode === 'saver';
-    const captureWidth = useHd ? 1920 : useSaver ? 854 : 1280;
-    const captureHeight = useHd ? 1080 : useSaver ? 480 : 720;
-    const targetFps = useHd ? 30 : useSaver ? 30 : 60;
-    const maxEdge = useHd ? 1920 : useSaver ? 854 : 1280;
-    const jpegQuality = useHd ? (isUsbTarget ? 0.8 : 0.76) : useSaver ? 0.62 : isUsbTarget ? 0.76 : 0.7;
-    const targetIntervalMs = useHd ? (isUsbTarget ? 22 : 25) : useSaver ? 28 : 16;
+    const captureWidth = useAuto || useUltra ? 3840 : useHd ? 1920 : useSaver ? 854 : 1280;
+    const captureHeight = useAuto || useUltra ? 2160 : useHd ? 1080 : useSaver ? 480 : 720;
+    const targetFps = useAuto || useUltra ? (isUsbTarget ? 60 : 30) : useHd ? 30 : useSaver ? 30 : 60;
+    let maxEdge = useAuto ? (isUsbTarget ? 3840 : 1920) : useUltra ? 3840 : useHd ? 1920 : useSaver ? 854 : 1280;
+    let jpegQuality = useAuto
+      ? isUsbTarget ? 0.92 : 0.82
+      : useUltra
+      ? isUsbTarget ? 0.92 : 0.86
+      : useHd
+      ? isUsbTarget ? 0.82 : 0.78
+      : useSaver
+      ? 0.62
+      : isUsbTarget ? 0.76 : 0.7;
+    let targetIntervalMs = useAuto
+      ? isUsbTarget ? 16 : 20
+      : useUltra
+      ? isUsbTarget ? 18 : 25
+      : useHd
+      ? isUsbTarget ? 22 : 25
+      : useSaver
+      ? 28
+      : 16;
 
     let ctrlUrl = '';
     if (pcTouchControl && window.AirCastDesktop?.getControlUrl) {
@@ -1876,6 +1911,25 @@ export default function App() {
       let encoding = false;
       let uploading = false;
       let pendingBlob: Blob | null = null;
+      // 4-tier RTT-adaptive quality controller (Auto mode):
+      // Tier 0: Native 1:1 / Q=92 / 16ms -> Tier 1: Native 1:1 / Q=84 / 16ms
+      // Tier 2: 1920px / Q=78 / 20ms     -> Tier 3: 1280px / Q=68 / 24ms
+      const autoTiers = [
+        { maxEdge: 3840, quality: 0.92, interval: 16 },
+        { maxEdge: 3840, quality: 0.84, interval: 16 },
+        { maxEdge: 1920, quality: 0.78, interval: 20 },
+        { maxEdge: 1280, quality: 0.68, interval: 24 },
+      ];
+      let adaptiveTier = isUsbTarget ? 0 : 2;
+      let slowStreak = 0;
+      let fastStreak = 0;
+      const applyTier = (tierIdx: number) => {
+        const tier = autoTiers[Math.max(0, Math.min(autoTiers.length - 1, tierIdx))];
+        maxEdge = tier.maxEdge;
+        jpegQuality = tier.quality;
+        targetIntervalMs = tier.interval;
+      };
+      if (useAuto) applyTier(adaptiveTier);
 
       const pumpUpload = async () => {
         if (uploading || !directCastActiveRef.current) return;
@@ -1884,6 +1938,7 @@ export default function App() {
           while (directCastActiveRef.current && pendingBlob) {
             const blob = pendingBlob;
             pendingBlob = null;
+            const postStartedAt = performance.now();
             try {
               const res = await fetch(frameUrl, {
                 method: 'POST',
@@ -1894,7 +1949,34 @@ export default function App() {
                 stopCasting();
                 return;
               }
-              failures = res.ok ? 0 : failures + 1;
+              if (res.ok) {
+                failures = 0;
+                if (useAuto) {
+                  const rttMs = performance.now() - postStartedAt;
+                  if (rttMs > 60) {
+                    fastStreak = 0;
+                    slowStreak++;
+                    if (slowStreak >= 3 && adaptiveTier < autoTiers.length - 1) {
+                      adaptiveTier++;
+                      slowStreak = 0;
+                      applyTier(adaptiveTier);
+                    }
+                  } else if (rttMs < 22) {
+                    slowStreak = 0;
+                    fastStreak++;
+                    if (fastStreak >= 18 && adaptiveTier > 0) {
+                      adaptiveTier--;
+                      fastStreak = 0;
+                      applyTier(adaptiveTier);
+                    }
+                  } else {
+                    slowStreak = 0;
+                    fastStreak = 0;
+                  }
+                }
+              } else {
+                failures++;
+              }
             } catch {
               failures++;
             }
@@ -1922,6 +2004,8 @@ export default function App() {
           canvas.width = w;
           canvas.height = h;
         }
+        ctx2d.imageSmoothingEnabled = scale < 1;
+        if (scale < 1) ctx2d.imageSmoothingQuality = 'high';
         ctx2d.drawImage(video, 0, 0, w, h);
         encoding = true;
         canvas.toBlob(
@@ -2077,7 +2161,7 @@ export default function App() {
 
     // Inside Android APK -> real native MediaProjection HD video + internal audio directly to peer's LAN server!
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
-      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
+      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'auto' ? 'auto' : pcFpsMode === 'ultra' ? 'ultra' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
       window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
       directCastTargetRef.current = { base: peerBase, pin: peer.pin };
       const started = window.AndroidTVBridge.startNativeScreenCast(
@@ -2155,6 +2239,21 @@ export default function App() {
   const handleOpenBluetoothPanel = () => {
     setShowBluetoothPanel(true);
     void handleLoadBluetoothDevices();
+  };
+
+  const handleOpenWirelessDisplay = () => {
+    if (window.AirCastDesktop?.openWirelessDisplay) {
+      window.AirCastDesktop.openWirelessDisplay().catch(() => {
+        showToast(t.miracastWinHint, 'info');
+      });
+      return;
+    }
+    if (window.AndroidTVBridge?.openSystemCastSettings) {
+      const ok = window.AndroidTVBridge.openSystemCastSettings();
+      if (!ok) showToast(t.miracastAndroidTip, 'info');
+      return;
+    }
+    showToast(t.miracastWinHint, 'info');
   };
 
   const handleWebBluetoothPair = async () => {
@@ -2249,7 +2348,7 @@ export default function App() {
     }
 
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
-      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
+      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'auto' ? 'auto' : pcFpsMode === 'ultra' ? 'ultra' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
       window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
       directCastTargetRef.current = { base: target.base, pin: target.pin };
       const started = window.AndroidTVBridge.startNativeScreenCast(
@@ -2302,7 +2401,7 @@ export default function App() {
           if (pin && window.AndroidTVBridge.startNativeScreenCast) {
             window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
             directCastTargetRef.current = { base: pcUrl, pin };
-            const preset = pcFpsMode === 'saver' ? 'saver' : 'fast';
+            const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'auto' ? 'auto' : pcFpsMode === 'ultra' ? 'ultra' : 'fast';
             const started = window.AndroidTVBridge.startNativeScreenCast(pcUrl, pin, deviceName, preset);
             if (started) {
               setTargetName('Windows PC');
@@ -3390,6 +3489,26 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
+                          setPcFpsMode('auto');
+                          try { localStorage.setItem('aircast_pc_fps', 'auto'); } catch {}
+                        }}
+                        className={`ac-sd-chip ${pcFpsMode === 'auto' ? 'ac-sd-chip-on' : ''}`}
+                      >
+                        {t.fpsAuto}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPcFpsMode('ultra');
+                          try { localStorage.setItem('aircast_pc_fps', 'ultra'); } catch {}
+                        }}
+                        className={`ac-sd-chip ${pcFpsMode === 'ultra' ? 'ac-sd-chip-on' : ''}`}
+                      >
+                        {t.fpsUltra}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
                           setPcFpsMode('fast60');
                           try { localStorage.setItem('aircast_pc_fps', 'fast60'); } catch {}
                         }}
@@ -3686,6 +3805,23 @@ export default function App() {
                 </button>
               </div>
               <p className="ac-note-text">{t.netHelpNote}</p>
+            </div>
+
+            <div className="ac-sd-section">
+              <span className="ac-field-label">{t.miracastTitle}</span>
+              <button
+                type="button"
+                onClick={handleOpenWirelessDisplay}
+                className="ac-action-btn ac-action-btn-bt"
+              >
+                <Cast className="ac-icon-sm" />
+                <span>{t.miracastOpenBtn}</span>
+              </button>
+              <div className="ac-usb-steps">
+                <div className="ac-usb-step-gap">{t.miracastTvTip}</div>
+                <div className="ac-usb-step-gap">{t.miracastPcTip}</div>
+                <div>{t.miracastAndroidTip}</div>
+              </div>
             </div>
 
             <div>

@@ -2159,7 +2159,7 @@ class LocalLanServer(
             return false
         }
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLength <= 0 || contentLength > 4 * 1024 * 1024) {
+        if (contentLength <= 0 || contentLength > 8 * 1024 * 1024) {
             sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid frame size"), true, keepAlive = false)
             return false
         }
@@ -2312,7 +2312,7 @@ class LocalLanServer(
             append("\\r\\n")
         }
         try {
-            val bufferedOut = BufferedOutputStream(output, 64 * 1024)
+            val bufferedOut = BufferedOutputStream(output, 128 * 1024)
             bufferedOut.write(header.toByteArray(Charsets.ISO_8859_1))
             bufferedOut.flush()
 
@@ -3217,9 +3217,10 @@ class ScreenCaptureService : Service() {
     private var targetPin: String = ""
     private var sessionSid: String = ""
     private var senderName: String = "Android Phone"
-    private var maxEdgePx: Int = 1280
-    private var jpegQuality: Int = 76
-    private var minFrameIntervalMs: Long = 16L
+    private var maxEdgePx: Int = 1920
+    @Volatile private var jpegQuality: Int = 88
+    @Volatile private var minFrameIntervalMs: Long = 16L
+    private var autoQualityMode: Boolean = true
     private var lastFrameCapturedAt: Long = 0L
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -3330,19 +3331,35 @@ class ScreenCaptureService : Service() {
 
     private fun configureQuality(preset: String) {
         when (preset) {
+            "auto" -> {
+                autoQualityMode = true
+                val isUsbLoopback = targetServerUrl.startsWith("http://127.0.0.1:")
+                maxEdgePx = if (isUsbLoopback) 3840 else 1920
+                jpegQuality = if (isUsbLoopback) 92 else 82
+                minFrameIntervalMs = 16L
+            }
+            "ultra" -> {
+                autoQualityMode = false
+                maxEdgePx = 3840
+                jpegQuality = 92
+                minFrameIntervalMs = 16L
+            }
             "fast" -> {
+                autoQualityMode = false
                 maxEdgePx = 1280
                 jpegQuality = 72
                 minFrameIntervalMs = 16L
             }
             "saver" -> {
+                autoQualityMode = false
                 maxEdgePx = 854
                 jpegQuality = 60
                 minFrameIntervalMs = 28L
             }
             else -> {
-                maxEdgePx = 1280
-                jpegQuality = 76
+                autoQualityMode = false
+                maxEdgePx = 1920
+                jpegQuality = 82
                 minFrameIntervalMs = 16L
             }
         }
@@ -3623,6 +3640,9 @@ class ScreenCaptureService : Service() {
         val endpoint = "\$targetServerUrl/api/mirror/frame?pin=\$encodedPin\$sidQuery&name=\$encodedName"
         val poster = FastHttpPoster(endpoint, "image/jpeg")
         var consecutiveFailures = 0
+        var adaptiveTier = if (targetServerUrl.startsWith("http://127.0.0.1:")) 0 else 1
+        var fastStreak = 0
+        var slowStreak = 0
 
         try {
             while (running.get()) {
@@ -3641,8 +3661,32 @@ class ScreenCaptureService : Service() {
                     if (frame == null) continue
                 }
 
+                val postStartMs = SystemClock.elapsedRealtime()
                 if (poster.post(frame)) {
                     consecutiveFailures = 0
+                    if (autoQualityMode) {
+                        val rttMs = SystemClock.elapsedRealtime() - postStartMs
+                        if (rttMs > 65L) {
+                            fastStreak = 0
+                            slowStreak++
+                            if (slowStreak >= 3 && adaptiveTier < 3) {
+                                adaptiveTier++
+                                slowStreak = 0
+                                applyAdaptiveTier(adaptiveTier)
+                            }
+                        } else if (rttMs < 24L) {
+                            slowStreak = 0
+                            fastStreak++
+                            if (fastStreak >= 18 && adaptiveTier > 0) {
+                                adaptiveTier--
+                                fastStreak = 0
+                                applyAdaptiveTier(adaptiveTier)
+                            }
+                        } else {
+                            slowStreak = 0
+                            fastStreak = 0
+                        }
+                    }
                 } else if (poster.lastStatusCode == 410) {
                     stateListener?.invoke("idle", "Receiver disconnected")
                     stopCaptureInternal(notifyServer = false, message = "Receiver disconnected")
@@ -3661,6 +3705,27 @@ class ScreenCaptureService : Service() {
             }
         } finally {
             poster.close()
+        }
+    }
+
+    private fun applyAdaptiveTier(tier: Int) {
+        when (tier) {
+            0 -> {
+                jpegQuality = 92
+                minFrameIntervalMs = 16L
+            }
+            1 -> {
+                jpegQuality = 84
+                minFrameIntervalMs = 16L
+            }
+            2 -> {
+                jpegQuality = 74
+                minFrameIntervalMs = 20L
+            }
+            else -> {
+                jpegQuality = 64
+                minFrameIntervalMs = 24L
+            }
         }
     }
 
