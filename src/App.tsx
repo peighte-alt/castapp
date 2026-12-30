@@ -8,15 +8,18 @@ import {
   Eye,
   EyeOff,
   Globe,
+  Keyboard,
   Laptop,
   LayoutGrid,
   Loader2,
   Maximize,
   Minimize,
+  Monitor,
   MonitorDown,
   MousePointer2,
   Power,
   Scaling,
+  Send,
   Smartphone,
   Tablet,
   Tv,
@@ -167,6 +170,25 @@ const COPY = {
     miracastTvTip: 'Smart TV: បើក Miracast / Screen Share / Wireless Display លើ TV រួចជ្រើសឈ្មោះ TV។',
     miracastPcTip: 'Windows PC: បើក Optional Features → Wireless Display ម្តង រួចចុច Win + K ដើម្បីភ្ជាប់។',
     miracastAndroidTip: 'Android / Tablet: បើកផ្ទាំង Cast ដើម រួចបើក "Enable wireless display" ហើយជ្រើសឧបករណ៍។',
+    rescueBtn: 'សង្គ្រោះ PC (Keyboard & Mouse)',
+    rescueTitle: 'បញ្ជាកុំព្យូទ័រទាំងមូល (អេក្រង់បែក)',
+    rescueTouchDirect: 'ចុចផ្ទាល់',
+    rescueTrackpad: 'Trackpad',
+    rescuePadHint: 'អូសដើម្បីរំកិល Cursor • ចុចម្តង = Click',
+    rescueLeftClick: 'Left',
+    rescueDblClick: '2×',
+    rescueRightClick: 'Right',
+    rescueTypePlaceholder: 'វាយអក្សរ (ខ្មែរ / English) ផ្ញើទៅ PC...',
+    rescueSend: 'ផ្ញើ',
+    rescueMonitorLabel: 'អេក្រង់',
+    rescueOsk: 'ក្តារចុច PC',
+    rescueLock: 'Lock',
+    rescueRestart: 'Restart',
+    rescueShutdown: 'Shutdown',
+    rescueConfirmTap: 'ចុចម្តងទៀតដើម្បីបញ្ជាក់',
+    rescueSwitchedDisplay: 'បានប្តូរអេក្រង់ PC រួចរាល់',
+    rescueHelpTitle: 'របៀបសង្គ្រោះពេលកុំព្យូទ័របែកអេក្រង់',
+    rescueHelpDesc: 'ដំឡើង AirCast PC លើកុំព្យូទ័រឱ្យរត់ក្នុង System Tray — ពេលដោត USB ឬភ្ជាប់ Wi-Fi អ្នកអាចមើលអេក្រង់ បើក Trackpad វាយអក្សរ (ខ្មែរ/អង់គ្លេស) ប្តូរ Monitor និងបញ្ជា Windows ទាំងមូលពីទូរសព្ទ/Tablet បានភ្លាមៗ។',
   },
   en: {
     title: 'Screen Projection',
@@ -277,6 +299,25 @@ const COPY = {
     miracastTvTip: 'Smart TV: Enable Miracast / Screen Share / Wireless Display on your TV and select it.',
     miracastPcTip: 'Windows PC: Add Optional Features → Wireless Display once, then press Win + K to connect.',
     miracastAndroidTip: 'Android / Tablet: Open system Cast settings, toggle "Enable wireless display", and pick your device.',
+    rescueBtn: 'PC Rescue (Keyboard & Mouse)',
+    rescueTitle: 'Full PC Control (Broken Screen)',
+    rescueTouchDirect: 'Direct Touch',
+    rescueTrackpad: 'Trackpad',
+    rescuePadHint: 'Drag to move cursor • Tap to click',
+    rescueLeftClick: 'Left',
+    rescueDblClick: '2×',
+    rescueRightClick: 'Right',
+    rescueTypePlaceholder: 'Type text (Khmer / English) to PC...',
+    rescueSend: 'Send',
+    rescueMonitorLabel: 'Display',
+    rescueOsk: 'PC Keyboard',
+    rescueLock: 'Lock',
+    rescueRestart: 'Restart',
+    rescueShutdown: 'Shutdown',
+    rescueConfirmTap: 'Tap again to confirm',
+    rescueSwitchedDisplay: 'Switched PC display',
+    rescueHelpTitle: 'Broken-Screen PC Rescue Mode',
+    rescueHelpDesc: 'Keep AirCast PC running in the Windows System Tray — once connected over USB or Wi-Fi, tap the keyboard button on the viewer bar for Trackpad, Unicode typing, Windows shortcuts, display switching, and power controls.',
   },
 };
 
@@ -421,6 +462,21 @@ export default function App() {
   const [audioStreamUrl, setAudioStreamUrl] = useState('');
   const [remoteControlUrl, setRemoteControlUrl] = useState('');
   const [touchMode, setTouchMode] = useState<boolean>(false);
+  const [showRescuePanel, setShowRescuePanel] = useState<boolean>(false);
+  const [trackpadMode, setTrackpadMode] = useState<boolean>(false);
+  const [rescueText, setRescueText] = useState<string>('');
+  const [rescueDisplays, setRescueDisplays] = useState<
+    Array<{ id: string; name: string; width: number; height: number; selected?: boolean }>
+  >([]);
+  const [rescueArmedPower, setRescueArmedPower] = useState<'' | 'restart' | 'shutdown'>('');
+  const rescuePadRef = useRef<{ down: boolean; moved: boolean; lastX: number; lastY: number; lastMoveAt: number }>({
+    down: false,
+    moved: false,
+    lastX: 0,
+    lastY: 0,
+    lastMoveAt: 0,
+  });
+  const rescueArmTimerRef = useRef<number | null>(null);
   const receiveImgRef = useRef<HTMLImageElement | null>(null);
   const dlnaVideoRef = useRef<HTMLVideoElement | null>(null);
   const dlnaAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -915,6 +971,10 @@ export default function App() {
     setAudioStreamUrl('');
     setRemoteControlUrl('');
     setTouchMode(false);
+    setShowRescuePanel(false);
+    setTrackpadMode(false);
+    setRescueDisplays([]);
+    setRescueArmedPower('');
     setShowToolbar(true);
     setReceiveMode('idle');
     setReceiveFrom('');
@@ -1204,6 +1264,21 @@ export default function App() {
       applySessionPrimary(null);
       setShowToolbar(true);
       void startDirectPcCast(serverUrl, pin, label, true);
+      return;
+    }
+
+    // Remote phone/tablet switched PC monitor while casting -> restart PC stream seamlessly
+    if (latestSignal.type === 'usb:restart-pc-cast' && isDesktopApp && directCastActiveRef.current) {
+      const target = directCastTargetRef.current;
+      if (target && target.base) {
+        if (latestSignal.selectedId) setSelectedDisplayId(latestSignal.selectedId);
+        void startDirectPcCast(
+          target.base,
+          target.pin || '',
+          targetName || usbDeviceName || 'Tablet',
+          target.base.startsWith('http://127.0.0.1:')
+        );
+      }
       return;
     }
 
@@ -2099,6 +2174,98 @@ export default function App() {
     [remoteControlUrl, touchMode]
   );
 
+  const rescueBaseUrl = useMemo(() => {
+    if (!remoteControlUrl) return '';
+    return remoteControlUrl.replace(/\/api\/input\/?$/i, '');
+  }, [remoteControlUrl]);
+
+  const sendRescueInput = useCallback(
+    (payload: Record<string, unknown>) => {
+      if (!remoteControlUrl) return;
+      fetch(remoteControlUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    },
+    [remoteControlUrl]
+  );
+
+  const fetchRescueDisplays = useCallback(() => {
+    if (!rescueBaseUrl || !remoteControlUrl.includes('/api/input')) return;
+    fetch(`${rescueBaseUrl}/api/rescue/displays`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.displays)) {
+          setRescueDisplays(data.displays);
+        }
+      })
+      .catch(() => {});
+  }, [rescueBaseUrl, remoteControlUrl]);
+
+  useEffect(() => {
+    if (showRescuePanel) {
+      fetchRescueDisplays();
+    } else {
+      setRescueArmedPower('');
+    }
+  }, [showRescuePanel, fetchRescueDisplays]);
+
+  const sendRescueSystem = useCallback(
+    (cmd: string) => {
+      if (!rescueBaseUrl) return;
+      fetch(`${rescueBaseUrl}/api/rescue/system`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cmd }),
+      }).catch(() => {});
+    },
+    [rescueBaseUrl]
+  );
+
+  const handleRescueSelectDisplay = useCallback(
+    (id: string) => {
+      if (!rescueBaseUrl || !id) return;
+      fetch(`${rescueBaseUrl}/api/rescue/select-display`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data && data.ok) {
+            setRescueDisplays((prev) => prev.map((d) => ({ ...d, selected: d.id === id })));
+            showToast(t.rescueSwitchedDisplay, 'success');
+          }
+        })
+        .catch(() => {});
+    },
+    [rescueBaseUrl, showToast, t.rescueSwitchedDisplay]
+  );
+
+  const handleRescueSendText = useCallback(() => {
+    const val = rescueText;
+    if (!val) return;
+    sendRescueInput({ action: 'type', text: val });
+    setRescueText('');
+  }, [rescueText, sendRescueInput]);
+
+  const handleRescuePower = useCallback(
+    (cmd: 'restart' | 'shutdown') => {
+      if (rescueArmedPower !== cmd) {
+        setRescueArmedPower(cmd);
+        showToast(t.rescueConfirmTap, 'info');
+        if (rescueArmTimerRef.current) window.clearTimeout(rescueArmTimerRef.current);
+        rescueArmTimerRef.current = window.setTimeout(() => setRescueArmedPower(''), 4000);
+        return;
+      }
+      if (rescueArmTimerRef.current) window.clearTimeout(rescueArmTimerRef.current);
+      setRescueArmedPower('');
+      sendRescueSystem(cmd);
+    },
+    [rescueArmedPower, sendRescueSystem, showToast, t.rescueConfirmTap]
+  );
+
   // Map touch/pointer client coords accurately onto normalized [0..1] inside displayed PC screen image
   const mapTouchToNormalized = useCallback(
     (clientX: number, clientY: number) => {
@@ -2712,6 +2879,8 @@ export default function App() {
           setShowUsbPanel(false);
         } else if (showHelp) {
           setShowHelp(false);
+        } else if (showRescuePanel) {
+          setShowRescuePanel(false);
         } else if (sessions.length > 0) {
           stopReceiving();
         }
@@ -2747,12 +2916,13 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showHelp, showUsbPanel, showBluetoothPanel, pendingSession, sessions.length, showToolbar, stopReceiving, dismissIncomingSession, revealToolbar, resetToolbarAutoHide, adjustZoom, resetDisplay]);
+  }, [showHelp, showRescuePanel, showUsbPanel, showBluetoothPanel, pendingSession, sessions.length, showToolbar, stopReceiving, dismissIncomingSession, revealToolbar, resetToolbarAutoHide, adjustZoom, resetDisplay]);
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (toolbarHideTimerRef.current) window.clearTimeout(toolbarHideTimerRef.current);
+      if (rescueArmTimerRef.current) window.clearTimeout(rescueArmTimerRef.current);
       stopPcmAudio();
       sendStreamRef.current?.getTracks().forEach((tr) => tr.stop());
       sendPcRef.current?.close();
@@ -2880,13 +3050,14 @@ export default function App() {
                       }
                       const pt = e.touches[0];
                       if (!pt) return;
-                      const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
-                      if (!norm) return;
                       touchStateRef.current.down = true;
                       touchStateRef.current.moved = false;
                       touchStateRef.current.twoFinger = false;
                       touchStateRef.current.startX = pt.clientX;
                       touchStateRef.current.startY = pt.clientY;
+                      if (trackpadMode) return;
+                      const norm = mapTouchToNormalized(pt.clientX, pt.clientY);
+                      if (!norm) return;
                       sendRemoteInput({ action: 'down', nx: norm.nx, ny: norm.ny });
                     }}
                     onTouchMove={(e) => {
@@ -2902,8 +3073,19 @@ export default function App() {
                       const pt = e.touches[0];
                       if (!pt || !touchStateRef.current.down) return;
                       const now = Date.now();
-                      if (now - touchStateRef.current.lastMoveAt < 28) return;
+                      if (now - touchStateRef.current.lastMoveAt < 22) return;
                       touchStateRef.current.lastMoveAt = now;
+                      if (trackpadMode) {
+                        const dx = Math.round((pt.clientX - touchStateRef.current.startX) * 2.1);
+                        const dy = Math.round((pt.clientY - touchStateRef.current.startY) * 2.1);
+                        if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+                          touchStateRef.current.moved = true;
+                          touchStateRef.current.startX = pt.clientX;
+                          touchStateRef.current.startY = pt.clientY;
+                          sendRescueInput({ action: 'moverel', dx, dy });
+                        }
+                        return;
+                      }
                       if (
                         Math.abs(pt.clientX - touchStateRef.current.startX) > 6 ||
                         Math.abs(pt.clientY - touchStateRef.current.startY) > 6
@@ -2918,6 +3100,21 @@ export default function App() {
                       e.stopPropagation();
                       if (touchStateRef.current.twoFinger) {
                         if (e.touches.length === 0) touchStateRef.current.twoFinger = false;
+                        return;
+                      }
+                      if (trackpadMode) {
+                        const wasMoved = touchStateRef.current.moved;
+                        touchStateRef.current.down = false;
+                        if (!wasMoved) {
+                          const now = Date.now();
+                          if (now - touchStateRef.current.lastTapAt < 320) {
+                            sendRescueInput({ action: 'dblclickhere' });
+                            touchStateRef.current.lastTapAt = 0;
+                          } else {
+                            sendRescueInput({ action: 'clickhere' });
+                            touchStateRef.current.lastTapAt = now;
+                          }
+                        }
                         return;
                       }
                       const pt = e.changedTouches[0];
@@ -2936,7 +3133,7 @@ export default function App() {
                       }
                     }}
                     onPointerDown={(e) => {
-                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      if (idx !== 0 || !sess.controlUrl || !touchMode || trackpadMode) return;
                       if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
                       if (e.button !== 0) return;
                       e.stopPropagation();
@@ -2953,7 +3150,7 @@ export default function App() {
                       sendRemoteInput({ action: 'down', nx: norm.nx, ny: norm.ny });
                     }}
                     onPointerMove={(e) => {
-                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      if (idx !== 0 || !sess.controlUrl || !touchMode || trackpadMode) return;
                       if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
                       if (!touchStateRef.current.down) return;
                       const now = Date.now();
@@ -2969,7 +3166,7 @@ export default function App() {
                       if (norm) sendRemoteInput({ action: 'move', nx: norm.nx, ny: norm.ny });
                     }}
                     onPointerUp={(e) => {
-                      if (idx !== 0 || !sess.controlUrl || !touchMode) return;
+                      if (idx !== 0 || !sess.controlUrl || !touchMode || trackpadMode) return;
                       if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
                       if (!touchStateRef.current.down) return;
                       e.stopPropagation();
@@ -3185,6 +3382,18 @@ export default function App() {
                 </button>
               )}
 
+              {remoteControlUrl && remoteControlUrl.includes('/api/input') && (
+                <button
+                  type="button"
+                  onClick={() => setShowRescuePanel((prev) => !prev)}
+                  aria-label={t.rescueBtn}
+                  title={t.rescueBtn}
+                  className={`ac-tool-btn ${showRescuePanel ? 'ac-tool-btn-active' : ''}`}
+                >
+                  <Keyboard className="ac-icon-sm" />
+                </button>
+              )}
+
               {(receiveTransport === 'usb-adb' || (usbConnected && isDesktopApp)) && (
                 <button
                   type="button"
@@ -3248,6 +3457,236 @@ export default function App() {
                 <Power className="ac-icon-sm" />
                 <span className="ac-tool-mode-text">{t.disconnect}</span>
               </button>
+            </div>
+          )}
+
+          {/* Broken-Screen PC Rescue Dock: Trackpad + Unicode Keyboard + Windows Shortcuts + Monitors + Power */}
+          {showRescuePanel && remoteControlUrl && remoteControlUrl.includes('/api/input') && (
+            <div
+              className="ac-rescue-dock"
+              onClick={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
+              <div className="ac-rescue-head">
+                <span className="ac-rescue-title-wrap">
+                  <Keyboard className="ac-icon-sm ac-icon-sky" />
+                  <span className="ac-rescue-title">{t.rescueTitle}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowRescuePanel(false)}
+                  aria-label={t.close}
+                  className="ac-rescue-close-btn"
+                >
+                  <X className="ac-icon-sm" />
+                </button>
+              </div>
+
+              <div className="ac-rescue-mode-row">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrackpadMode(false);
+                    setTouchMode(true);
+                  }}
+                  className={`ac-rescue-chip ${!trackpadMode ? 'ac-rescue-chip-on' : ''}`}
+                >
+                  {t.rescueTouchDirect}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrackpadMode(true);
+                    setTouchMode(true);
+                  }}
+                  className={`ac-rescue-chip ${trackpadMode ? 'ac-rescue-chip-on' : ''}`}
+                >
+                  {t.rescueTrackpad}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendRescueInput({ action: 'clickhere' })}
+                  className="ac-rescue-chip"
+                >
+                  {t.rescueLeftClick}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendRescueInput({ action: 'dblclickhere' })}
+                  className="ac-rescue-chip"
+                >
+                  {t.rescueDblClick}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendRescueInput({ action: 'rightclickhere' })}
+                  className="ac-rescue-chip"
+                >
+                  {t.rescueRightClick}
+                </button>
+              </div>
+
+              {trackpadMode && (
+                <div
+                  className="ac-rescue-pad"
+                  onTouchStart={(e) => {
+                    const pt = e.touches[0];
+                    if (!pt) return;
+                    rescuePadRef.current = {
+                      down: true,
+                      moved: false,
+                      lastX: pt.clientX,
+                      lastY: pt.clientY,
+                      lastMoveAt: 0,
+                    };
+                  }}
+                  onTouchMove={(e) => {
+                    const pt = e.touches[0];
+                    if (!pt || !rescuePadRef.current.down) return;
+                    const now = Date.now();
+                    if (now - rescuePadRef.current.lastMoveAt < 18) return;
+                    rescuePadRef.current.lastMoveAt = now;
+                    const dx = Math.round((pt.clientX - rescuePadRef.current.lastX) * 2.4);
+                    const dy = Math.round((pt.clientY - rescuePadRef.current.lastY) * 2.4);
+                    if (dx !== 0 || dy !== 0) {
+                      rescuePadRef.current.moved = true;
+                      rescuePadRef.current.lastX = pt.clientX;
+                      rescuePadRef.current.lastY = pt.clientY;
+                      sendRescueInput({ action: 'moverel', dx, dy });
+                    }
+                  }}
+                  onTouchEnd={() => {
+                    const wasMoved = rescuePadRef.current.moved;
+                    rescuePadRef.current.down = false;
+                    if (!wasMoved) sendRescueInput({ action: 'clickhere' });
+                  }}
+                  onPointerDown={(e) => {
+                    if (e.pointerType !== 'mouse') return;
+                    rescuePadRef.current = {
+                      down: true,
+                      moved: false,
+                      lastX: e.clientX,
+                      lastY: e.clientY,
+                      lastMoveAt: 0,
+                    };
+                  }}
+                  onPointerMove={(e) => {
+                    if (e.pointerType !== 'mouse' || !rescuePadRef.current.down) return;
+                    const dx = Math.round((e.clientX - rescuePadRef.current.lastX) * 2);
+                    const dy = Math.round((e.clientY - rescuePadRef.current.lastY) * 2);
+                    if (dx !== 0 || dy !== 0) {
+                      rescuePadRef.current.moved = true;
+                      rescuePadRef.current.lastX = e.clientX;
+                      rescuePadRef.current.lastY = e.clientY;
+                      sendRescueInput({ action: 'moverel', dx, dy });
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (e.pointerType !== 'mouse') return;
+                    const wasMoved = rescuePadRef.current.moved;
+                    rescuePadRef.current.down = false;
+                    if (!wasMoved) sendRescueInput({ action: 'clickhere' });
+                  }}
+                >
+                  {t.rescuePadHint}
+                </div>
+              )}
+
+              <div className="ac-rescue-type-row">
+                <input
+                  type="text"
+                  value={rescueText}
+                  onChange={(e) => setRescueText(e.target.value)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') {
+                      if (rescueText) {
+                        handleRescueSendText();
+                      } else {
+                        sendRescueInput({ action: 'key', key: 'enter' });
+                      }
+                    } else if (e.key === 'Backspace' && !rescueText) {
+                      sendRescueInput({ action: 'key', key: 'backspace' });
+                    }
+                  }}
+                  placeholder={t.rescueTypePlaceholder}
+                  className="ac-rescue-input"
+                />
+                <button
+                  type="button"
+                  onClick={handleRescueSendText}
+                  className="ac-rescue-send-btn"
+                >
+                  <Send className="ac-icon-sm" />
+                  <span>{t.rescueSend}</span>
+                </button>
+              </div>
+
+              <div className="ac-rescue-keys-row">
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'esc' })} className="ac-rescue-key">Esc</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'tab' })} className="ac-rescue-key">Tab</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'backspace' })} className="ac-rescue-key">⌫</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'enter' })} className="ac-rescue-key">Enter</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'space' })} className="ac-rescue-key">Space</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'delete' })} className="ac-rescue-key">Del</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'left' })} className="ac-rescue-key">←</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'up' })} className="ac-rescue-key">↑</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'down' })} className="ac-rescue-key">↓</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'key', key: 'right' })} className="ac-rescue-key">→</button>
+              </div>
+
+              <div className="ac-rescue-keys-row">
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'wind' })} className="ac-rescue-key">Win+D</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'alttab' })} className="ac-rescue-key">Alt+Tab</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'wine' })} className="ac-rescue-key">Win+E</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'winp' })} className="ac-rescue-key">Win+P</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'taskmgr' })} className="ac-rescue-key">Task Mgr</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'altf4' })} className="ac-rescue-key">Alt+F4</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'ctrlc' })} className="ac-rescue-key">Ctrl+C</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'ctrlv' })} className="ac-rescue-key">Ctrl+V</button>
+                <button type="button" onClick={() => sendRescueInput({ action: 'hotkey', combo: 'ctrlz' })} className="ac-rescue-key">Ctrl+Z</button>
+                <button type="button" onClick={() => sendRescueSystem('osk')} className="ac-rescue-key">{t.rescueOsk}</button>
+              </div>
+
+              {rescueDisplays.length > 1 && (
+                <div className="ac-rescue-keys-row">
+                  {rescueDisplays.map((d, idx) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => handleRescueSelectDisplay(d.id)}
+                      className={`ac-rescue-chip ${d.selected ? 'ac-rescue-chip-on' : ''}`}
+                    >
+                      <Monitor className="ac-icon-sm" />
+                      <span>{t.rescueMonitorLabel} {idx + 1}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="ac-rescue-keys-row">
+                <button
+                  type="button"
+                  onClick={() => sendRescueSystem('lock')}
+                  className="ac-rescue-chip"
+                >
+                  {t.rescueLock}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRescuePower('restart')}
+                  className={`ac-rescue-chip ${rescueArmedPower === 'restart' ? 'ac-rescue-chip-armed' : 'ac-rescue-chip-warn'}`}
+                >
+                  {rescueArmedPower === 'restart' ? `${t.rescueRestart}?` : t.rescueRestart}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRescuePower('shutdown')}
+                  className={`ac-rescue-chip ${rescueArmedPower === 'shutdown' ? 'ac-rescue-chip-armed' : 'ac-rescue-chip-warn'}`}
+                >
+                  {rescueArmedPower === 'shutdown' ? `${t.rescueShutdown}?` : t.rescueShutdown}
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -3805,6 +4244,11 @@ export default function App() {
                 </button>
               </div>
               <p className="ac-note-text">{t.netHelpNote}</p>
+            </div>
+
+            <div className="ac-sd-section">
+              <span className="ac-field-label">{t.rescueHelpTitle}</span>
+              <p className="ac-note-text">{t.rescueHelpDesc}</p>
             </div>
 
             <div className="ac-sd-section">

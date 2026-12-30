@@ -71,6 +71,16 @@ function isAutoStartEnabled() {
   }
 }
 
+function isRescueEnabled() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const prefs = readPrefs();
+    return prefs.rescueMode !== false;
+  } catch {
+    return true;
+  }
+}
+
 function applyAutoStart(enabled) {
   if (process.platform !== 'win32') return false;
   const targetExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
@@ -122,6 +132,20 @@ function rebuildTrayMenu() {
         shell.openExternal('ms-settings:projecting-to-this-pc').catch(() => {
           shell.openExternal('ms-settings:displays').catch(() => {});
         });
+      },
+    },
+    {
+      label: 'Broken-Screen Rescue (Full Control)',
+      type: 'checkbox',
+      checked: isRescueEnabled(),
+      enabled: process.platform === 'win32',
+      click: (item) => {
+        const next = Boolean(item.checked);
+        const prefs = readPrefs();
+        prefs.rescueMode = next;
+        writePrefs(prefs);
+        if (winInput) winInput.setEnabled(next);
+        rebuildTrayMenu();
       },
     },
     { type: 'separator' },
@@ -264,6 +288,7 @@ if (!gotLock) {
       });
 
       winInput = createWindowsInput();
+      winInput.setEnabled(isRescueEnabled());
       winInput.setBoundsProvider(() => selectedDisplayBounds || screen.getPrimaryDisplay().bounds);
 
       try {
@@ -317,10 +342,63 @@ if (!gotLock) {
         logError('onHeadersReceived', err);
       }
 
+      async function selectDisplayById(sourceId) {
+        selectedSourceId = String(sourceId || '');
+        const list = await getDisplayListWithBounds();
+        const found = list.find((d) => d.id === selectedSourceId) || list[0];
+        selectedDisplayBounds = found ? found.bounds : null;
+        return { ok: Boolean(found), selectedId: found ? found.id : '' };
+      }
+
+      async function runSystemRescueAction(cmd) {
+        if (!isRescueEnabled()) return { ok: false, error: 'rescue_disabled' };
+        if (process.platform !== 'win32') return { ok: false, error: 'win_only' };
+        if (cmd === 'osk') {
+          execFile('osk.exe', [], { windowsHide: false }, () => {});
+          return { ok: true, cmd };
+        }
+        if (cmd === 'explorer') {
+          execFile('explorer.exe', [], { windowsHide: false }, () => {});
+          return { ok: true, cmd };
+        }
+        if (cmd === 'taskmgr') {
+          return { ok: Boolean(winInput && winInput.handleEvent({ action: 'hotkey', combo: 'taskmgr' })), cmd };
+        }
+        if (cmd === 'settings') {
+          await shell.openExternal('ms-settings:display').catch(() => {});
+          return { ok: true, cmd };
+        }
+        if (cmd === 'lock') {
+          execFile('rundll32.exe', ['user32.dll,LockWorkStation'], { windowsHide: true }, () => {});
+          return { ok: true, cmd };
+        }
+        if (cmd === 'restart') {
+          execFile('shutdown.exe', ['/r', '/t', '2'], { windowsHide: true }, () => {});
+          return { ok: true, cmd };
+        }
+        if (cmd === 'shutdown') {
+          execFile('shutdown.exe', ['/s', '/t', '2'], { windowsHide: true }, () => {});
+          return { ok: true, cmd };
+        }
+        return { ok: false, error: 'unknown_cmd' };
+      }
+
       localServer = createAirCastServer({
         wwwDir: path.join(__dirname, 'www'),
         preferredPort: 3000,
         onInputEvent: (evt) => (winInput ? winInput.handleEvent(evt) : false),
+        onGetDisplays: async () => {
+          const list = await getDisplayListWithBounds();
+          return list.map(({ id, name, width, height }) => ({
+            id,
+            name,
+            width,
+            height,
+            selected: selectedSourceId ? id === selectedSourceId : list[0] && id === list[0].id,
+          }));
+        },
+        onSelectDisplay: selectDisplayById,
+        onSystemAction: runSystemRescueAction,
       });
       const port = await localServer.start();
       if (!port) {

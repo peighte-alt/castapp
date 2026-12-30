@@ -368,7 +368,14 @@ function isAllowedControlUrl(raw) {
   return '';
 }
 
-function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null }) {
+function createAirCastServer({
+  wwwDir,
+  preferredPort = 3000,
+  onInputEvent = null,
+  onGetDisplays = null,
+  onSelectDisplay = null,
+  onSystemAction = null,
+}) {
   const rooms = new Map();
   const socketMeta = new WeakMap();
   const clients = new Set();
@@ -970,10 +977,74 @@ function createAirCastServer({ wwwDir, preferredPort = 3000, onInputEvent = null
         return;
       }
       try {
-        const buf = await readBody(req, 4096);
+        const buf = await readBody(req, 8192);
         const evt = JSON.parse(buf.toString('utf8'));
         const ok = Boolean(onInputEvent(evt));
         sendJson(res, 200, { ok });
+      } catch {
+        sendJson(res, 400, { ok: false });
+      }
+      return;
+    }
+
+    if (p === '/api/rescue/displays' && req.method === 'GET') {
+      const rawAddr = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+      const allowedAddr =
+        rawAddr === '127.0.0.1' || rawAddr === '::1' || isPrivateIpv4(rawAddr);
+      if (!allowedAddr) {
+        sendJson(res, 403, { ok: false, displays: [] });
+        return;
+      }
+      try {
+        const displays = typeof onGetDisplays === 'function' ? await onGetDisplays() : [];
+        sendJson(res, 200, {
+          ok: true,
+          platform: process.platform,
+          hostname: selfName,
+          displays: Array.isArray(displays) ? displays : [],
+        });
+      } catch {
+        sendJson(res, 500, { ok: false, displays: [] });
+      }
+      return;
+    }
+
+    if (p === '/api/rescue/select-display' && req.method === 'POST') {
+      const rawAddr = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+      const allowedAddr =
+        rawAddr === '127.0.0.1' || rawAddr === '::1' || isPrivateIpv4(rawAddr);
+      if (!allowedAddr || typeof onSelectDisplay !== 'function') {
+        sendJson(res, 403, { ok: false });
+        return;
+      }
+      try {
+        const buf = await readBody(req, 2048);
+        const body = JSON.parse(buf.toString('utf8'));
+        const result = await onSelectDisplay(String(body && body.id ? body.id : ''));
+        if (result && result.ok) {
+          broadcastAll({ type: 'usb:restart-pc-cast', selectedId: result.selectedId || '' });
+        }
+        sendJson(res, 200, result || { ok: false });
+      } catch {
+        sendJson(res, 400, { ok: false });
+      }
+      return;
+    }
+
+    if (p === '/api/rescue/system' && req.method === 'POST') {
+      const rawAddr = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+      const allowedAddr =
+        rawAddr === '127.0.0.1' || rawAddr === '::1' || isPrivateIpv4(rawAddr);
+      if (!allowedAddr || typeof onSystemAction !== 'function') {
+        sendJson(res, 403, { ok: false });
+        return;
+      }
+      try {
+        const buf = await readBody(req, 1024);
+        const body = JSON.parse(buf.toString('utf8'));
+        const cmd = String(body && body.cmd ? body.cmd : '').toLowerCase();
+        const result = await onSystemAction(cmd);
+        sendJson(res, 200, result || { ok: false });
       } catch {
         sendJson(res, 400, { ok: false });
       }

@@ -31,6 +31,7 @@ export interface SignalMessage {
   serverUrl?: string;
   status?: string;
   cableDetected?: boolean;
+  selectedId?: string;
 }
 
 export function useSignalingSocket(onMessage: (msg: SignalMessage) => void) {
