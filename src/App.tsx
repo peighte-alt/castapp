@@ -127,7 +127,6 @@ const COPY = {
     createShortcut: 'បង្កើត Shortcut លើ Desktop',
     shortcutCreated: 'បានបង្កើត Shortcut "AirCast PC" លើ Desktop រួចរាល់',
     shortcutFailed: 'មិនអាចបង្កើត Shortcut លើ Desktop បានទេ',
-    fpsUltra: 'Native Ultra (ដើម)',
     fpsFast: '60 FPS (USB លឿន)',
     fpsHd: 'HD 1080p (ច្បាស់)',
     touchCtrlOn: 'Touch/Mouse: បើក',
@@ -230,7 +229,6 @@ const COPY = {
     createShortcut: 'Create Desktop Shortcut',
     shortcutCreated: 'Created "AirCast PC" shortcut on Desktop',
     shortcutFailed: 'Could not create Desktop shortcut',
-    fpsUltra: 'Native Ultra (1:1)',
     fpsFast: '60 FPS (Fast USB)',
     fpsHd: 'HD 1080p (Sharp)',
     touchCtrlOn: 'Touch/Mouse: ON',
@@ -355,13 +353,13 @@ export default function App() {
       return '';
     }
   });
-  const [pcFpsMode, setPcFpsMode] = useState<'ultra' | 'fast60' | 'hd1080' | 'saver'>(() => {
+  const [pcFpsMode, setPcFpsMode] = useState<'fast60' | 'hd1080' | 'saver'>(() => {
     try {
       const saved = localStorage.getItem('aircast_pc_fps');
-      if (saved === 'ultra' || saved === 'fast60' || saved === 'hd1080' || saved === 'saver') return saved;
-      return typeof window !== 'undefined' && window.AirCastDesktop?.isDesktopApp ? 'ultra' : 'fast60';
+      if (saved === 'hd1080' || saved === 'saver') return saved;
+      return 'fast60';
     } catch {
-      return 'ultra';
+      return 'fast60';
     }
   });
   const [audioBufferMode, setAudioBufferMode] = useState<'smooth' | 'low'>(() => {
@@ -593,7 +591,7 @@ export default function App() {
       } else if (cmd === 'start-cast') {
         const pin = (custom.detail?.pin || '').trim();
         if (window.AndroidTVBridge?.startNativeScreenCast) {
-          const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'ultra' ? 'ultra' : 'fast';
+          const preset = pcFpsMode === 'saver' ? 'saver' : 'fast';
           window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
           directCastTargetRef.current = { base: pcUrl, pin };
           const go = (targetPin: string) => {
@@ -1704,21 +1702,14 @@ export default function App() {
       return;
     }
 
-    const useUltra = pcFpsMode === 'ultra';
     const useHd = pcFpsMode === 'hd1080';
     const useSaver = pcFpsMode === 'saver';
-    const captureWidth = useUltra ? 3840 : useHd ? 1920 : useSaver ? 854 : 1280;
-    const captureHeight = useUltra ? 2160 : useHd ? 1080 : useSaver ? 480 : 720;
-    const targetFps = useUltra ? (isUsbTarget ? 60 : 30) : useHd ? 30 : useSaver ? 30 : 60;
-    const maxEdge = useUltra ? 3840 : useHd ? 1920 : useSaver ? 854 : 1280;
-    const jpegQuality = useUltra
-      ? isUsbTarget ? 0.92 : 0.86
-      : useHd
-      ? isUsbTarget ? 0.82 : 0.78
-      : useSaver
-      ? 0.62
-      : isUsbTarget ? 0.76 : 0.7;
-    const targetIntervalMs = useUltra ? (isUsbTarget ? 18 : 25) : useHd ? (isUsbTarget ? 22 : 25) : useSaver ? 28 : 16;
+    const captureWidth = useHd ? 1920 : useSaver ? 854 : 1280;
+    const captureHeight = useHd ? 1080 : useSaver ? 480 : 720;
+    const targetFps = useHd ? 30 : useSaver ? 30 : 60;
+    const maxEdge = useHd ? 1920 : useSaver ? 854 : 1280;
+    const jpegQuality = useHd ? (isUsbTarget ? 0.8 : 0.76) : useSaver ? 0.62 : isUsbTarget ? 0.76 : 0.7;
+    const targetIntervalMs = useHd ? (isUsbTarget ? 22 : 25) : useSaver ? 28 : 16;
 
     let ctrlUrl = '';
     if (pcTouchControl && window.AirCastDesktop?.getControlUrl) {
@@ -1931,8 +1922,6 @@ export default function App() {
           canvas.width = w;
           canvas.height = h;
         }
-        ctx2d.imageSmoothingEnabled = scale < 1;
-        if (scale < 1) ctx2d.imageSmoothingQuality = 'high';
         ctx2d.drawImage(video, 0, 0, w, h);
         encoding = true;
         canvas.toBlob(
@@ -2088,7 +2077,7 @@ export default function App() {
 
     // Inside Android APK -> real native MediaProjection HD video + internal audio directly to peer's LAN server!
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
-      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'ultra' ? 'ultra' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
+      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
       window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
       directCastTargetRef.current = { base: peerBase, pin: peer.pin };
       const started = window.AndroidTVBridge.startNativeScreenCast(
@@ -2260,7 +2249,7 @@ export default function App() {
     }
 
     if (canNativeCast && window.AndroidTVBridge?.startNativeScreenCast) {
-      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'ultra' ? 'ultra' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
+      const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'fast60' ? 'fast' : 'hd';
       window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
       directCastTargetRef.current = { base: target.base, pin: target.pin };
       const started = window.AndroidTVBridge.startNativeScreenCast(
@@ -2313,7 +2302,7 @@ export default function App() {
           if (pin && window.AndroidTVBridge.startNativeScreenCast) {
             window.AndroidTVBridge.setCastVolume?.(senderVolumeRef.current, senderMutedRef.current);
             directCastTargetRef.current = { base: pcUrl, pin };
-            const preset = pcFpsMode === 'saver' ? 'saver' : pcFpsMode === 'ultra' ? 'ultra' : 'fast';
+            const preset = pcFpsMode === 'saver' ? 'saver' : 'fast';
             const started = window.AndroidTVBridge.startNativeScreenCast(pcUrl, pin, deviceName, preset);
             if (started) {
               setTargetName('Windows PC');
@@ -3398,16 +3387,6 @@ export default function App() {
                 {isDesktopApp && (
                   <div className="ac-sd-section">
                     <div className="ac-sd-row">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPcFpsMode('ultra');
-                          try { localStorage.setItem('aircast_pc_fps', 'ultra'); } catch {}
-                        }}
-                        className={`ac-sd-chip ${pcFpsMode === 'ultra' ? 'ac-sd-chip-on' : ''}`}
-                      >
-                        {t.fpsUltra}
-                      </button>
                       <button
                         type="button"
                         onClick={() => {

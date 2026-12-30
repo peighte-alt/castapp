@@ -2159,7 +2159,7 @@ class LocalLanServer(
             return false
         }
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLength <= 0 || contentLength > 8 * 1024 * 1024) {
+        if (contentLength <= 0 || contentLength > 4 * 1024 * 1024) {
             sendJson(output, "400 Bad Request", JSONObject().put("error", "Invalid frame size"), true, keepAlive = false)
             return false
         }
@@ -2312,7 +2312,7 @@ class LocalLanServer(
             append("\\r\\n")
         }
         try {
-            val bufferedOut = BufferedOutputStream(output, 128 * 1024)
+            val bufferedOut = BufferedOutputStream(output, 64 * 1024)
             bufferedOut.write(header.toByteArray(Charsets.ISO_8859_1))
             bufferedOut.flush()
 
@@ -3330,11 +3330,6 @@ class ScreenCaptureService : Service() {
 
     private fun configureQuality(preset: String) {
         when (preset) {
-            "ultra" -> {
-                maxEdgePx = 3840
-                jpegQuality = 92
-                minFrameIntervalMs = 16L
-            }
             "fast" -> {
                 maxEdgePx = 1280
                 jpegQuality = 72
@@ -3346,8 +3341,8 @@ class ScreenCaptureService : Service() {
                 minFrameIntervalMs = 28L
             }
             else -> {
-                maxEdgePx = 1920
-                jpegQuality = 82
+                maxEdgePx = 1280
+                jpegQuality = 76
                 minFrameIntervalMs = 16L
             }
         }
